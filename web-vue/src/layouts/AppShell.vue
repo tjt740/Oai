@@ -284,11 +284,6 @@ const menuItems = [
     icon: 'M12 12a3.5 3.5 0 1 0-3.5-3.5A3.5 3.5 0 0 0 12 12zm0 2c-4.1 0-7.5 2.2-7.5 5v1h15v-1c0-2.8-3.4-5-7.5-5z',
   },
   {
-    path: '/account-data',
-    label: '账号资料',
-    icon: 'M5 2h10l5 5v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm0 2v16h13V9h-5V4H5Zm2 7h9v2H7zm0 4h9v2H7z',
-  },
-  {
     path: '/proxy',
     label: '代理管理',
     icon: 'M12 3a5 5 0 0 1 5 5v2h1a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3h1V8a5 5 0 0 1 5-5zm-3 7h6V8a3 3 0 0 0-6 0v2zm-3 2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H6z',
@@ -300,7 +295,6 @@ const utilityMenuItems: { path: string; label: string; icon: string }[] = []
 const routeTitleMap: Record<string, string> = {
   overview: '概览中心',
   accounts: '账号管理',
-  'account-data': '账号资料',
   proxy: '代理管理',
 }
 
@@ -385,7 +379,6 @@ const prefetchedRoutePaths = new Set<string>()
 const routeViewLoaders: Record<string, () => Promise<unknown>> = {
   '/': () => import('@/views/Overview.vue'),
   '/accounts': () => import('@/views/Accounts.vue'),
-  '/account-data': () => import('@/views/AccountData.vue'),
   '/proxy': () => import('@/views/Proxy.vue'),
 }
 

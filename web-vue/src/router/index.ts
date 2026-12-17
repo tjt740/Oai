@@ -33,9 +33,7 @@ const router = createRouter({
         },
         {
           path: 'account-data',
-          name: 'account-data',
-          component: () => import('@/views/AccountData.vue'),
-          meta: { adminOnly: true },
+          redirect: { name: 'accounts' },
         },
         {
           path: 'batch-login',
