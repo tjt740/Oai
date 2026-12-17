@@ -180,12 +180,9 @@
           <div class="min-w-0 space-y-1">
             <p class="break-all font-medium">{{ item.email }}</p>
             <div class="flex flex-wrap items-baseline gap-2 text-xs text-muted-foreground">
-              <span :class="item.ok
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : needsTOTP(item)
-                  ? 'rounded bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-600 dark:text-amber-400'
-                  : 'text-destructive'">
-                {{ item.ok ? '登录成功' : needsTOTP(item) ? '已开启双重验证' : '登录失败' }}
+              <span class="inline-flex items-center rounded-full px-2 py-0.5 font-medium ring-1 ring-inset"
+                :class="resultStatus(item).className">
+                {{ resultStatus(item).label }}
               </span>
               <span v-if="item.ok && item.plan">{{ item.plan }}</span>
               <span>{{ formatDuration(item.duration_ms) }}</span>
@@ -492,6 +489,36 @@ function applyUnifiedProxyToAll() {
 function needsTOTP(item: LoginResult) {
   const message = item.error || ''
   return !item.ok && (message.includes('账号需要身份验证器验证码') || message.includes('未提供 TOTP 密钥'))
+}
+
+function resultStatus(item: LoginResult) {
+  if (item.ok) {
+    return { label: '登录成功', className: 'bg-emerald-500/10 text-emerald-700 ring-emerald-600/20 dark:text-emerald-400' }
+  }
+  const message = item.error || ''
+  if (needsTOTP(item)) {
+    return { label: '已开启双重验证', className: 'bg-amber-500/10 text-amber-700 ring-amber-600/20 dark:text-amber-400' }
+  }
+  if (message.includes('账号不存在') || message.includes('已被删除') || message.includes('已停用')) {
+    return { label: '账号已停用', className: 'bg-slate-500/10 text-slate-700 ring-slate-600/20 dark:text-slate-300' }
+  }
+  if (message.includes('change your password') || message.includes('修改密码')) {
+    return { label: '需要修改密码', className: 'bg-orange-500/10 text-orange-700 ring-orange-600/20 dark:text-orange-400' }
+  }
+  if (message.includes('Hotmail 邮箱鉴权失败')) {
+    return { label: '邮箱授权失效', className: 'bg-violet-500/10 text-violet-700 ring-violet-600/20 dark:text-violet-400' }
+  }
+  if (message.includes('获取邮箱验证码失败')) {
+    return { label: '邮箱收码失败', className: 'bg-purple-500/10 text-purple-700 ring-purple-600/20 dark:text-purple-400' }
+  }
+  if (message.includes('邮箱或密码错误')) {
+    return { label: '账号或密码错误', className: 'bg-red-500/10 text-red-700 ring-red-600/20 dark:text-red-400' }
+  }
+  if (['打开 chatgpt.com 失败', 'connection refused', 'timeout', 'timed out', '代理连接失败', '网络连接失败']
+    .some(text => message.toLowerCase().includes(text.toLowerCase()))) {
+    return { label: '网络连接失败', className: 'bg-sky-500/10 text-sky-700 ring-sky-600/20 dark:text-sky-400' }
+  }
+  return { label: '登录失败', className: 'bg-red-500/10 text-red-700 ring-red-600/20 dark:text-red-400' }
 }
 
 function formatDuration(milliseconds: number) {
