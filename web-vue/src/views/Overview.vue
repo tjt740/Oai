@@ -25,11 +25,7 @@ const tabs = [
   { id: 'status', title: '账号状态' },
   { id: 'time', title: '时间统计' },
 ] as const
-const periods = [
-  ['expired', '已到期'], ['week', '7 天内'], ['month', '8–30 天'],
-  ['later', '30 天后'], ['permanent', '永久有效'], ['unknown', '未记录'],
-] as const
-type Buckets = Partial<Record<typeof periods[number][0], number>>
+type Buckets = Partial<Record<'expired' | 'week' | 'month' | 'later' | 'permanent' | 'unknown', number>>
 type Overview = {
   as_of: string
   plans: Row[]
@@ -208,14 +204,14 @@ onUnmounted(() => {
           </div>
         </section>
         <section class="panel expiry">
-          <header><h3>有效期分布</h3><span class="muted">仅统计已配置的 Key 和正余额账号</span></header>
+          <header><h3>有效期分布</h3><span class="muted">仅展示 7 天内即将到期的分布</span></header>
           <table aria-label="有效期分布">
             <thead><tr><th>到期时间</th><th>API Key</th><th>剩余额度</th></tr></thead>
             <tbody>
-              <tr v-for="[id, label] in periods" :key="id">
-                <th scope="row">{{ label }}</th>
-                <td :class="{ bad: id === 'expired' && report.expiry.keys[id] }">{{ report.expiry.keys[id] ?? 0 }}</td>
-                <td :class="{ bad: id === 'expired' && report.expiry.credits[id] }">{{ id === 'permanent' ? '—' : report.expiry.credits[id] ?? 0 }}</td>
+              <tr>
+                <th scope="row">未来 7 天内</th>
+                <td>{{ report.expiry.keys.week ?? 0 }}</td>
+                <td>{{ report.expiry.credits.week ?? 0 }}</td>
               </tr>
             </tbody>
           </table>
