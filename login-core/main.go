@@ -179,6 +179,9 @@ func prepareAccount(acc *account, defaultProxy string) error {
 	}
 	if strings.TrimSpace(acc.Proxy) == "" {
 		acc.Proxy = strings.TrimSpace(defaultProxy)
+		if acc.Proxy == "" {
+			acc.Proxy = strings.TrimSpace(os.Getenv("OAI_LOGIN_PROXY"))
+		}
 	}
 	return nil
 }
@@ -218,13 +221,23 @@ func runOne(acc account, timeout time.Duration) result {
 	}
 	res.Duration = time.Since(started)
 	if err != nil {
-		res.Error = err.Error()
+		res.Error = loginFailureMessage(err, in.Proxy)
 		return res
 	}
 	res.OK = true
 	res.Plan = loginRes.PlanType
 	res.Session = loginRes
 	return res
+}
+
+func loginFailureMessage(err error, proxy string) string {
+	if err == nil {
+		return ""
+	}
+	if strings.TrimSpace(proxy) == "" && strings.Contains(err.Error(), "打开 chatgpt.com 失败") {
+		return "当前服务器无法直连 ChatGPT，请填写统一代理或配置 OAI_LOGIN_PROXY。" + err.Error()
+	}
+	return err.Error()
 }
 
 func logLine(format string, a ...any) {
@@ -238,7 +251,7 @@ func isTransientNetworkError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, marker := range []string{"eof", "connection reset", "broken pipe", "i/o timeout", "tls handshake", "server disconnected"} {
+	for _, marker := range []string{"eof", "connection reset", "connection refused", "broken pipe", "i/o timeout", "tls handshake", "server disconnected"} {
 		if strings.Contains(msg, marker) {
 			return true
 		}

@@ -9,6 +9,7 @@ services:
     environment:
       STORAGE_BACKEND: json
       CHATGPT2API_BASE_URL: https://creative.cheap/oai
+      OAI_LOGIN_PROXY: ${OAI_LOGIN_PROXY:-}
       TZ: Asia/Shanghai
     volumes:
       - ./data:/app/data

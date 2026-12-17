@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +99,35 @@ func TestPrepareAccountHotmailCredentials(t *testing.T) {
 	}
 	if err := prepareAccount(&account{Email: "person@example.com"}, ""); err == nil {
 		t.Fatal("account without any login credential should be rejected")
+	}
+}
+
+func TestPrepareAccountUsesEnvironmentProxy(t *testing.T) {
+	t.Setenv("OAI_LOGIN_PROXY", "socks5h://proxy.example.com:1080")
+	acc := account{Email: "person@example.com", Password: "password"}
+	if err := prepareAccount(&acc, ""); err != nil {
+		t.Fatal(err)
+	}
+	if acc.Proxy != "socks5h://proxy.example.com:1080" {
+		t.Fatalf("environment proxy = %q", acc.Proxy)
+	}
+
+	acc = account{Email: "person@example.com", Password: "password", Proxy: "http://account-proxy.example.com:8080"}
+	if err := prepareAccount(&acc, "http://request-proxy.example.com:8080"); err != nil {
+		t.Fatal(err)
+	}
+	if acc.Proxy != "http://account-proxy.example.com:8080" {
+		t.Fatalf("account proxy must keep highest priority, got %q", acc.Proxy)
+	}
+}
+
+func TestLoginFailureMessageSuggestsProxy(t *testing.T) {
+	networkErr := errors.New("打开 chatgpt.com 失败: dial tcp 192.0.2.1:443: connect: connection refused")
+	message := loginFailureMessage(networkErr, "")
+	if !strings.Contains(message, "OAI_LOGIN_PROXY") {
+		t.Fatalf("direct connection error should explain the proxy setting: %q", message)
+	}
+	if got := loginFailureMessage(networkErr, "http://proxy.example.com:8080"); got != networkErr.Error() {
+		t.Fatalf("proxied error should remain unchanged: %q", got)
 	}
 }
