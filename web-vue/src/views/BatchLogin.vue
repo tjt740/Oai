@@ -180,13 +180,20 @@
           <div class="min-w-0 space-y-1">
             <p class="break-all font-medium">{{ item.email }}</p>
             <div class="flex flex-wrap items-baseline gap-2 text-xs text-muted-foreground">
-              <span :class="item.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'">
-                {{ item.ok ? '登录成功' : '登录失败' }}
+              <span :class="item.ok
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : needsTOTP(item)
+                  ? 'rounded bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-600 dark:text-amber-400'
+                  : 'text-destructive'">
+                {{ item.ok ? '登录成功' : needsTOTP(item) ? '已开启双重验证' : '登录失败' }}
               </span>
               <span v-if="item.ok && item.plan">{{ item.plan }}</span>
               <span>{{ formatDuration(item.duration_ms) }}</span>
             </div>
-            <p v-if="!item.ok" class="break-words text-xs text-destructive">{{ hideLinks(item.error || '未知错误') }}</p>
+            <p v-if="needsTOTP(item)" class="break-words text-xs text-amber-600 dark:text-amber-400">
+              该账号已开启双重验证，请提供 TOTP 密钥后重新登录。
+            </p>
+            <p v-else-if="!item.ok" class="break-words text-xs text-destructive">{{ hideLinks(item.error || '未知错误') }}</p>
             <p v-else-if="item.platform_access_token" class="text-xs text-muted-foreground">Platform 已授权</p>
             <p v-else class="break-words text-xs text-amber-600">
               Platform 未授权，暂时无法提取 API Key{{ item.platform_error ? ' · ' + hideLinks(item.platform_error) : '' }}
@@ -480,6 +487,11 @@ function applyUnifiedProxyToAll() {
   }
   setAllAccountProxies(value)
   toast.success(`已为 ${parsed.value.accounts.length} 个账号应用统一代理`)
+}
+
+function needsTOTP(item: LoginResult) {
+  const message = item.error || ''
+  return !item.ok && (message.includes('账号需要身份验证器验证码') || message.includes('未提供 TOTP 密钥'))
 }
 
 function formatDuration(milliseconds: number) {
