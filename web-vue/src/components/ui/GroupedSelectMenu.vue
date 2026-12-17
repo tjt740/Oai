@@ -35,7 +35,10 @@
       class="ui-floating-panel grouped-select-menu fixed z-[1000]"
       :style="menuStyle"
     >
-      <div v-for="group in resolvedGroups" :key="groupKey(group)" class="grouped-select-section">
+      <input v-if="searchable" v-model="search" type="search" class="ui-input-sm grouped-select-search"
+        :aria-label="'搜索' + ariaLabel" :placeholder="'搜索' + ariaLabel" />
+      <div v-if="searchable && !visibleGroups.length" class="p-2 text-xs text-muted-foreground">没有匹配项</div>
+      <div v-for="group in visibleGroups" :key="groupKey(group)" class="grouped-select-section">
         <div
           v-if="showGroupLabels && group.label"
           class="grouped-select-heading"
@@ -57,7 +60,7 @@
           :disabled="option.disabled"
           @click="select(option.value)"
         >
-          <span>{{ option.label }}</span>
+          <span :class="{ 'break-words whitespace-normal text-left': searchable }">{{ option.label }}</span>
           <svg
             v-if="isSelected(option.value) && selectedIndicator === 'check'"
             aria-hidden="true"
@@ -98,6 +101,7 @@ const props = withDefaults(defineProps<{
   groups?: GroupedSelectGroup[]
   options?: GroupedSelectOption[]
   multiple?: boolean
+  searchable?: boolean
   placeholder?: string
   disabled?: boolean
   ariaLabel?: string
@@ -127,6 +131,7 @@ const emit = defineEmits<{
 }>()
 
 const open = ref(false)
+const search = ref('')
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const menu = ref<HTMLElement | null>(null)
@@ -140,6 +145,13 @@ const resolvedGroups = computed<GroupedSelectGroup[]>(() => {
 })
 
 const flatOptions = computed(() => resolvedGroups.value.flatMap((group) => group.options))
+const visibleGroups = computed(() => {
+  const keyword = search.value.trim().toLowerCase()
+  if (!props.searchable || !keyword) return resolvedGroups.value
+  return resolvedGroups.value.map(group => ({
+    ...group, options: group.options.filter(option => option.label.toLowerCase().includes(keyword)),
+  })).filter(group => group.options.length)
+})
 
 const currentLabel = computed(() => {
   if (props.multiple) {
@@ -245,6 +257,7 @@ function resolvePlacement(
 }
 
 async function openMenu() {
+  search.value = ''
   open.value = true
   announceOpen()
   await nextTick()
@@ -331,6 +344,14 @@ onBeforeUnmount(() => {
   max-height: min(30rem, calc(100vh - 16px));
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.grouped-select-search {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  margin-bottom: 6px;
+  background: hsl(var(--card));
 }
 
 .grouped-select-section {

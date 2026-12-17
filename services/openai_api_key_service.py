@@ -1,0 +1,600 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from curl_cffi.requests import Session
+
+from services.account_service import account_service
+from services.config import DATA_DIR
+from services.json_file import read_json_object, write_json_file
+from services.proxy_service import proxy_settings
+from utils.log import logger
+
+
+PLATFORM_CLIENT_ID = "app_2SKx67EdpoN0G6j64rFvigXD"
+PLATFORM_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
+PLATFORM_ONBOARDING_URL = "https://api.openai.com/v1/dashboard/onboarding/login"
+PLATFORM_CREDITS_URL = "https://api.openai.com/v1/dashboard/billing/credit_grants"
+PLATFORM_REDIRECT_URI = "https://platform.openai.com/auth/callback"
+AUTO_REFRESH_SECONDS = 6 * 60 * 60
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _clean(value: object) -> str:
+    return str(value or "").strip()
+
+
+def account_identity(account: dict[str, Any]) -> str:
+    email = _clean(account.get("email")).lower()
+    if email:
+        return f"email:{email}"
+    user_id = _clean(account.get("user_id") or account.get("account_id"))
+    if user_id:
+        return f"user:{user_id}"
+    token = _clean(account.get("access_token"))
+    return f"token:{hashlib.sha256(token.encode()).hexdigest()}" if token else ""
+
+
+def _mask_key(value: object) -> str:
+    key = _clean(value)
+    return f"sk-...{key[-4:]}" if key.startswith("sk-") and len(key) >= 8 else ""
+
+
+def _jwt_expiry(token: str) -> float:
+    parts = _clean(token).split(".")
+    if len(parts) != 3:
+        return 0
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        return float(claims.get("exp") or 0)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return 0
+
+
+def _parse_timestamp(value: object) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        timestamp = float(value)
+        if timestamp > 1_000_000_000_000:
+            timestamp /= 1000
+        return timestamp if timestamp > 0 else None
+    except (TypeError, ValueError):
+        pass
+    raw = _clean(value)
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _iso_timestamp(value: float | None) -> str:
+    return datetime.fromtimestamp(value, tz=timezone.utc).isoformat() if value else ""
+
+
+def _walk_dicts(value: object):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk_dicts(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_dicts(child)
+
+
+def _find_api_key_entry(payload: object) -> dict[str, Any]:
+    for item in _walk_dicts(payload):
+        if any(isinstance(value, str) and value.strip().startswith("sk-") for value in item.values()):
+            return item
+    return {}
+
+
+def _find_api_key(payload: object) -> str:
+    entry = _find_api_key_entry(payload)
+    preferred_names = ("key", "api_key", "secret", "value", "apikey", "sensitive_id")
+    for name in preferred_names:
+        value = entry.get(name)
+        if isinstance(value, str) and value.strip().startswith("sk-"):
+            return value.strip()
+    return ""
+
+
+def _credit_grants(payload: object) -> list[dict[str, Any]]:
+    if isinstance(payload, dict) and isinstance(payload.get("grants"), list):
+        return [item for item in payload["grants"] if isinstance(item, dict)]
+    for item in _walk_dicts(payload):
+        grants = item.get("grants")
+        if isinstance(grants, list):
+            return [grant for grant in grants if isinstance(grant, dict)]
+    return []
+
+
+def _credit_expiry(payload: object, *, now: float | None = None) -> str:
+    current = time.time() if now is None else now
+    expiries: list[float] = []
+    for grant in _credit_grants(payload):
+        available = None
+        for name in ("amount_available", "total_available", "balance", "remaining"):
+            if grant.get(name) is not None:
+                try:
+                    available = float(grant[name])
+                except (TypeError, ValueError):
+                    pass
+                break
+        if available is not None and available <= 0:
+            continue
+        for name in ("expires_at", "expire_time", "expires_at_unix", "expiry_date"):
+            expiry = _parse_timestamp(grant.get(name))
+            if expiry and expiry > current:
+                expiries.append(expiry)
+                break
+    return _iso_timestamp(min(expiries)) if expiries else ""
+
+
+class OpenAIAPIKeyError(RuntimeError):
+    pass
+
+
+class OpenAIAPIKeyService:
+    """Platform credentials and project API keys, isolated from ChatGPT tokens."""
+
+    def __init__(
+        self,
+        data_dir: Path = DATA_DIR,
+        *,
+        session_factory: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> None:
+        self._data_dir = Path(data_dir)
+        self._path = self._data_dir / "openai_api_keys.json"
+        self._lock = threading.RLock()
+        self._account_locks: dict[str, threading.Lock] = {}
+        self._scheduler: threading.Thread | None = None
+        self._wake = threading.Event()
+        self._session_factory = session_factory or self._new_session
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _new_session(account: dict[str, Any]) -> Session:
+        return Session(**proxy_settings.build_session_kwargs(account=account, impersonate="chrome"))
+
+    def _read(self) -> dict[str, Any]:
+        raw = read_json_object(self._path, name="openai_api_keys.json")
+        records = raw.get("accounts")
+        return records if isinstance(records, dict) else {}
+
+    def _write(self, records: dict[str, Any]) -> None:
+        write_json_file(self._path, {"version": 1, "accounts": records})
+        for path in (self._path, self._path.with_suffix(".json.bak")):
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+
+    def _update(self, identity: str, patch: dict[str, Any]) -> dict[str, Any]:
+        if not identity:
+            raise OpenAIAPIKeyError("无法识别账号，请重新导入后再试")
+        with self._lock:
+            records = self._read()
+            record = dict(records.get(identity) or {})
+            record.update(patch)
+            record["updated_at"] = _now_iso()
+            records[identity] = record
+            self._write(records)
+            return record
+
+    def import_credentials(self, account: dict[str, Any]) -> None:
+        identity = account_identity(account)
+        if not identity:
+            return
+        access_token = _clean(account.get("platform_access_token"))
+        refresh_token = _clean(account.get("platform_refresh_token"))
+        id_token = _clean(account.get("platform_id_token"))
+        platform_error = _clean(account.get("platform_error"))
+        if not any((access_token, refresh_token, id_token, platform_error)):
+            return
+        patch: dict[str, Any] = {
+            "email": _clean(account.get("email")).lower(),
+            "user_id": _clean(account.get("user_id") or account.get("account_id")),
+            "platform_connected_at": _now_iso() if access_token else "",
+            "platform_error": "" if access_token else platform_error,
+            "last_error": "" if access_token else platform_error,
+        }
+        if access_token:
+            patch["platform_access_token"] = access_token
+        if refresh_token:
+            patch["platform_refresh_token"] = refresh_token
+        if id_token:
+            patch["platform_id_token"] = id_token
+        record = self._update(identity, patch)
+        if "auto_extract" not in record:
+            self._update(identity, {"auto_extract": False})
+
+    def remove_credentials(self, account: dict[str, Any]) -> None:
+        identity = account_identity(account)
+        if not identity:
+            return
+        with self._lock:
+            records = self._read()
+            if identity in records:
+                del records[identity]
+                self._write(records)
+
+    def _record(self, account: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._read().get(account_identity(account)) or {})
+
+    @staticmethod
+    def summary(record: dict[str, Any]) -> dict[str, Any]:
+        key = _clean(record.get("api_key"))
+        has_platform = bool(_clean(record.get("platform_access_token")) or _clean(record.get("platform_refresh_token")))
+        status = _clean(record.get("status"))
+        if not status:
+            status = "ready" if key else "ready" if has_platform else "missing_credentials"
+        return {
+            "has_platform_credentials": has_platform,
+            "platform_connected_at": _clean(record.get("platform_connected_at")),
+            "platform_error": _clean(record.get("platform_error")),
+            "has_key": bool(key),
+            "masked_key": _mask_key(key),
+            "api_key": key,
+            "key_name": _clean(record.get("key_name")),
+            "created_at": _clean(record.get("created_at")),
+            "key_expires_at": _clean(record.get("key_expires_at")),
+            "key_never_expires": bool(record.get("key_never_expires")),
+            "auto_extract": bool(record.get("auto_extract")) and has_platform,
+            "balance": record.get("balance") if isinstance(record.get("balance"), (int, float)) else None,
+            "total_granted": record.get("total_granted") if isinstance(record.get("total_granted"), (int, float)) else None,
+            "total_used": record.get("total_used") if isinstance(record.get("total_used"), (int, float)) else None,
+            "currency": _clean(record.get("currency")) or "USD",
+            "credit_expires_at": _clean(record.get("credit_expires_at")),
+            "organization_id": _clean(record.get("organization_id")),
+            "project_id": _clean(record.get("project_id")),
+            "status": status,
+            "last_error": _clean(record.get("last_error")),
+            "last_checked_at": _clean(record.get("last_checked_at")),
+            "last_attempt_at": _clean(record.get("last_attempt_at")),
+        }
+
+    def overview_records(self) -> dict[str, dict[str, Any]]:
+        """Read the local file once and keep only non-sensitive statistical fields."""
+        fields = (
+            "balance", "total_granted", "total_used", "currency", "key_expires_at",
+            "key_never_expires", "credit_expires_at", "last_checked_at",
+        )
+        with self._lock:
+            records = self._read()
+        return {
+            identity: {
+                **{name: row.get(name) for name in fields},
+                "has_key": bool(_clean(row.get("api_key"))),
+            }
+            for identity, row in records.items() if isinstance(row, dict)
+        }
+
+    def directory_labels(self, *, include_keys: bool = False) -> dict[str, dict[str, Any]]:
+        """Read the archive once for a directory query, retaining only display values."""
+        with self._lock:
+            records = self._read()
+        return {
+            identity: {
+                "masked_key": _mask_key(record.get("api_key")),
+                **({"api_key": _clean(record.get("api_key"))} if include_keys else {}),
+                "balance": record.get("balance") if isinstance(record.get("balance"), (float, int)) else None,
+                "currency": _clean(record.get("currency")) or "USD",
+            }
+            for identity, record in records.items() if isinstance(record, dict)
+        }
+
+    def summary_for_account(self, account: dict[str, Any]) -> dict[str, Any]:
+        return self.summary(self._record(account))
+
+    def set_auto(self, account: dict[str, Any], enabled: bool) -> dict[str, Any]:
+        identity = account_identity(account)
+        record = self._record(account)
+        if enabled and not any(_clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")):
+            raise OpenAIAPIKeyError("请先无头登录获取 Platform 授权，再开启自动提取")
+        patch: dict[str, Any] = {"auto_extract": bool(enabled)}
+        if not record:
+            patch.update({"email": _clean(account.get("email")).lower(), "user_id": _clean(account.get("user_id"))})
+        updated = self._update(identity, patch)
+        if enabled:
+            self._wake.set()
+        return self.summary(updated)
+
+    @staticmethod
+    def _response_json(response: Any) -> dict[str, Any]:
+        try:
+            payload = response.json()
+        except Exception as exc:
+            raise OpenAIAPIKeyError(f"OpenAI 返回了无法识别的响应（HTTP {response.status_code}）") from exc
+        if not isinstance(payload, dict):
+            raise OpenAIAPIKeyError("OpenAI 返回的数据结构不完整")
+        return payload
+
+    @staticmethod
+    def _response_error(response: Any) -> str:
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            error = payload.get("error")
+            if isinstance(error, dict):
+                message = _clean(error.get("message") or error.get("code"))
+                if message:
+                    return message[:300]
+            message = _clean(payload.get("message") or payload.get("error"))
+            if message:
+                return message[:300]
+        return _clean(getattr(response, "text", ""))[:300] or f"HTTP {response.status_code}"
+
+    def _refresh_platform(self, session: Any, account: dict[str, Any]) -> dict[str, Any]:
+        identity = account_identity(account)
+        record = self._record(account)
+        refresh_token = _clean(record.get("platform_refresh_token"))
+        if not refresh_token:
+            raise OpenAIAPIKeyError("Platform 登录态已失效，请重新协议登录")
+        response = session.post(
+            PLATFORM_TOKEN_URL,
+            json={
+                "client_id": PLATFORM_CLIENT_ID,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "redirect_uri": PLATFORM_REDIRECT_URI,
+            },
+            headers={"Origin": "https://platform.openai.com"},
+            timeout=30,
+        )
+        if response.status_code != 200:
+            raise OpenAIAPIKeyError(f"Platform 登录态刷新失败：{self._response_error(response)}")
+        payload = self._response_json(response)
+        access_token = _clean(payload.get("access_token"))
+        if not access_token:
+            raise OpenAIAPIKeyError("Platform 刷新响应缺少 access token")
+        return self._update(identity, {
+            "platform_access_token": access_token,
+            "platform_refresh_token": _clean(payload.get("refresh_token")) or refresh_token,
+            "platform_id_token": _clean(payload.get("id_token")) or _clean(record.get("platform_id_token")),
+            "platform_error": "",
+        })
+
+    def _onboard(self, session: Any, account: dict[str, Any]) -> tuple[dict[str, Any], str, str, str]:
+        record = self._record(account)
+        token = _clean(record.get("platform_access_token"))
+        if not token:
+            if record.get("platform_refresh_token"):
+                record = self._refresh_platform(session, account)
+                token = _clean(record.get("platform_access_token"))
+            else:
+                raise OpenAIAPIKeyError("没有 Platform 授权，请通过协议登录重新导入该账号")
+        if 0 < _jwt_expiry(token) <= time.time() + 60 and record.get("platform_refresh_token"):
+            record = self._refresh_platform(session, account)
+            token = _clean(record.get("platform_access_token"))
+
+        def call(access_token: str):
+            return session.post(
+                PLATFORM_ONBOARDING_URL,
+                json={"app": "api"},
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=30,
+            )
+
+        response = call(token)
+        if response.status_code == 401 and record.get("platform_refresh_token"):
+            record = self._refresh_platform(session, account)
+            response = call(_clean(record.get("platform_access_token")))
+        if response.status_code != 200:
+            raise OpenAIAPIKeyError(f"Platform 会话建立失败：{self._response_error(response)}")
+        payload = self._response_json(response)
+        user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        session_data = user.get("session") if isinstance(user.get("session"), dict) else {}
+        sensitive_id = _clean(session_data.get("sensitive_id"))
+        orgs = user.get("orgs", {}).get("data", []) if isinstance(user.get("orgs"), dict) else []
+        organization: dict[str, Any] = {}
+        project: dict[str, Any] = {}
+        for candidate_org in orgs if isinstance(orgs, list) else []:
+            if not isinstance(candidate_org, dict):
+                continue
+            projects = candidate_org.get("projects", {}).get("data", []) if isinstance(candidate_org.get("projects"), dict) else []
+            candidate_projects = [item for item in projects if isinstance(item, dict) and _clean(item.get("id"))] if isinstance(projects, list) else []
+            if candidate_projects and (not project or candidate_org.get("is_default")):
+                organization, project = candidate_org, candidate_projects[0]
+            if candidate_org.get("is_default") and candidate_projects:
+                break
+        saved_org = _clean(record.get("organization_id"))
+        if saved_org:
+            matches = [org for org in orgs if isinstance(org, dict) and _clean(org.get("id")) == saved_org]
+            if not matches:
+                raise OpenAIAPIKeyError("已保存 Key 的组织当前不可访问，请检查 Platform 授权")
+            organization = matches[0]
+            projects = organization.get("projects", {}).get("data", []) if isinstance(organization.get("projects"), dict) else []
+            saved_project = _clean(record.get("project_id"))
+            project = next((item for item in projects if isinstance(item, dict) and
+                            (not saved_project or _clean(item.get("id")) == saved_project)), {})
+        organization_id = _clean(organization.get("id"))
+        project_id = _clean(project.get("id"))
+        if not sensitive_id or not organization_id or not project_id:
+            raise OpenAIAPIKeyError("Platform 账号没有可用的组织和项目，请先在 OpenAI Platform 创建项目")
+        return record, sensitive_id, organization_id, project_id
+
+    def _account_lock(self, identity: str) -> threading.Lock:
+        with self._lock:
+            if identity not in self._account_locks:
+                self._account_locks[identity] = threading.Lock()
+            return self._account_locks[identity]
+
+    def refresh(self, account: dict[str, Any]) -> dict[str, Any]:
+        return self._sync(account, create_key=False)
+
+    def extract(self, account: dict[str, Any]) -> dict[str, Any]:
+        return self._sync(account, create_key=True)
+
+    def _sync(self, account: dict[str, Any], *, create_key: bool) -> dict[str, Any]:
+        identity = account_identity(account)
+        lock = self._account_lock(identity)
+        with lock:
+            existing = self._record(account)
+            if existing.get("api_key") or not create_key:
+                created_key = ""
+            else:
+                created_key = "pending"
+            session = self._session_factory(account)
+            try:
+                record, sensitive_id, organization_id, project_id = self._onboard(session, account)
+                api_key = _clean(record.get("api_key"))
+                if not api_key and create_key:
+                    name = f"Oai-{int(time.time())}"
+                    response = session.post(
+                        f"https://api.openai.com/dashboard/organizations/{organization_id}/projects/{project_id}/api_keys",
+                        json={"action": "create", "name": name, "scopes": [], "admin_key": False},
+                        headers={
+                            "Authorization": f"Bearer {sensitive_id}",
+                            "OpenAI-Organization": organization_id,
+                        },
+                        timeout=30,
+                    )
+                    if response.status_code not in {200, 201}:
+                        raise OpenAIAPIKeyError(f"创建 API Key 失败：{self._response_error(response)}")
+                    create_payload = self._response_json(response)
+                    api_key = _find_api_key(create_payload)
+                    if not api_key:
+                        raise OpenAIAPIKeyError("创建接口成功，但响应中没有完整 API Key，请检查 Platform 项目")
+                    key_entry = _find_api_key_entry(create_payload)
+                    key_expiry = _parse_timestamp(key_entry.get("expires_at"))
+                    record = self._update(identity, {
+                        "api_key": api_key,
+                        "key_name": name,
+                        "created_at": _now_iso(),
+                        "key_expires_at": _iso_timestamp(key_expiry),
+                        "key_never_expires": "expires_at" in key_entry and key_entry.get("expires_at") is None,
+                        "status": "ready",
+                        "last_error": "",
+                    })
+                    created_key = api_key
+
+                response = session.get(
+                    PLATFORM_CREDITS_URL,
+                    headers={
+                        "Authorization": f"Bearer {sensitive_id}",
+                        "OpenAI-Organization": organization_id,
+                    },
+                    timeout=30,
+                )
+                if response.status_code != 200:
+                    raise OpenAIAPIKeyError(f"API 余额读取失败：{self._response_error(response)}")
+                credits = self._response_json(response)
+                record = self._update(identity, {
+                    "organization_id": organization_id,
+                    "project_id": project_id,
+                    "balance": credits.get("total_available") if isinstance(credits.get("total_available"), (int, float)) else None,
+                    "total_granted": credits.get("total_granted") if isinstance(credits.get("total_granted"), (int, float)) else None,
+                    "total_used": credits.get("total_used") if isinstance(credits.get("total_used"), (int, float)) else None,
+                    "currency": _clean(credits.get("currency")) or "USD",
+                    "credit_expires_at": _credit_expiry(credits),
+                    "status": "ready",
+                    "last_error": "",
+                    "last_checked_at": _now_iso(),
+                })
+                return {
+                    "item": self.summary(record),
+                    "created": bool(created_key and created_key != "pending"),
+                    "api_key": created_key if created_key != "pending" else "",
+                }
+            except OpenAIAPIKeyError as exc:
+                record = self._update(identity, {
+                    "status": "error",
+                    "last_error": str(exc),
+                    "last_attempt_at": _now_iso(),
+                })
+                # Never hide a newly created secret just because the subsequent
+                # balance request failed. The key is persisted before billing.
+                if created_key and created_key != "pending":
+                    return {
+                        "item": self.summary(record),
+                        "created": True,
+                        "api_key": created_key,
+                        "warning": str(exc),
+                    }
+                raise
+            finally:
+                close = getattr(session, "close", None)
+                if callable(close):
+                    close()
+
+    def run_auto_once(self) -> dict[str, int]:
+        counts = {"checked": 0, "created": 0, "errors": 0, "skipped": 0}
+        now = time.time()
+        for account in account_service.list_accounts():
+            record = self._record(account)
+            if not record.get("auto_extract"):
+                continue
+            if not any(_clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")):
+                self._update(account_identity(account), {
+                    "auto_extract": False,
+                    "status": "missing_credentials",
+                    "last_error": "请先无头登录获取 Platform 授权，再开启自动提取",
+                })
+                counts["skipped"] += 1
+                continue
+            last_checked = _parse_timestamp(record.get("last_checked_at")) or 0
+            if last_checked and now - last_checked < AUTO_REFRESH_SECONDS:
+                counts["skipped"] += 1
+                continue
+            counts["checked"] += 1
+            try:
+                result = self.extract(account)
+                counts["created"] += int(bool(result.get("created")))
+            except Exception as exc:
+                counts["errors"] += 1
+                logger.error({"event": "openai_api_key_auto_extract_failed", "account": account_identity(account), "error": str(exc)[:300]})
+        return counts
+
+    def start_scheduler(self, stop_event: threading.Event) -> threading.Thread:
+        with self._lock:
+            if self._scheduler and self._scheduler.is_alive():
+                return self._scheduler
+            self._scheduler = threading.Thread(
+                target=self._scheduler_loop,
+                args=(stop_event,),
+                name="openai-api-key-scheduler",
+                daemon=True,
+            )
+            self._scheduler.start()
+            return self._scheduler
+
+    def stop_scheduler(self) -> None:
+        self._wake.set()
+        thread = self._scheduler
+        if thread and thread.is_alive():
+            thread.join(timeout=2)
+
+    def _scheduler_loop(self, stop_event: threading.Event) -> None:
+        if stop_event.wait(60):
+            return
+        while not stop_event.is_set():
+            self.run_auto_once()
+            self._wake.clear()
+            deadline = time.monotonic() + 3600
+            while not stop_event.is_set() and time.monotonic() < deadline:
+                if self._wake.wait(timeout=min(5, max(0.1, deadline - time.monotonic()))):
+                    break
+
+
+openai_api_key_service = OpenAIAPIKeyService()
+
+
+__all__ = ["OpenAIAPIKeyError", "OpenAIAPIKeyService", "account_identity", "openai_api_key_service"]

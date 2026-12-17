@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { authApi } from '@/api/auth'
 import { getAuthToken } from '@/api/client'
+import { useBatchLoginStore } from './batchLogin'
 import type { AuthStatusResponse } from '@/types/api'
 
 type AuthRole = 'admin' | 'user' | ''
@@ -32,6 +33,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearIdentity() {
+    useBatchLoginStore().reset()
     isLoggedIn.value = false
     role.value = ''
     subjectId.value = ''
@@ -39,10 +41,10 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   // 登录
-  async function login(password: string) {
+  async function login(username: string, password: string) {
     isLoading.value = true
     try {
-      await authApi.login({ password })
+      await authApi.login({ username, password })
       const status = await authApi.checkAuth()
       applyStatus(status)
       lastCheckedAt.value = Date.now()

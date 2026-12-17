@@ -1,54 +1,31 @@
 from __future__ import annotations
 
 import asyncio
-import io
-import json
-import re
-import time
 import uuid
-import zipfile
-from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from services.auth_service import auth_service
-
-from api.support import (
-    require_admin,
-    sanitize_cpa_pool,
-    sanitize_cpa_pools,
-    sanitize_sub2api_server,
-    sanitize_sub2api_servers,
-)
+from api.batch_login import BatchLoginAccount, BatchLoginRequest, _run_batch_login
+from api.support import require_admin
+from services.account_directory import matches_directory, network_record, search_terms
 from services.account_service import account_service
-from services.checkout_url import is_final_checkout_url
-from services.config import config
-from services.cpa_service import cpa_config, cpa_import_service, list_remote_files
-from services.oauth_login_service import OAuthLoginError, oauth_login_service
-from services.sub2api_service import (
-    build_openai_oauth_export_account,
-    ensure_openai_agent_identity,
-    list_remote_accounts as sub2api_list_remote_accounts,
-    list_remote_groups as sub2api_list_remote_groups,
-    sub2api_config,
-    sub2api_import_service,
+from services.account_status import (
+    account_status_category,
+    account_status_label,
+    account_status_payload,
 )
-from services.openai_agent_identity_store import openai_agent_identity_store
-
-
-
-class UserKeyCreateRequest(BaseModel):
-    name: str = ""
-
-
-class UserKeyUpdateRequest(BaseModel):
-    name: str | None = None
-    enabled: bool | None = None
-    key: str | None = None
+from services.config import config
+from services.oauth_login_service import OAuthLoginError, oauth_login_service
+from services.openai_api_key_service import (
+    OpenAIAPIKeyError,
+    account_identity,
+    openai_api_key_service,
+)
+from services.openai_billing_service import OpenAIBillingError, openai_billing_service
 
 
 class AccountCreateRequest(BaseModel):
@@ -71,17 +48,34 @@ class AccountRefreshRequest(BaseModel):
     access_tokens: list[str] = Field(default_factory=list)
 
 
-class AccountExportRequest(BaseModel):
-    access_tokens: list[str] = Field(default_factory=list)
-    format: Literal["json", "zip", "cpa", "sub2api", "agent_identity"] = "json"
+class AccountAPIKeyRequest(BaseModel):
+    access_token: str = ""
+    # Optional one-time credentials for headless Platform re-authorization.
+    # They are used by the protocol login core and are never persisted.
+    password: str = ""
+    totp_secret: str = ""
+    otp_url: str = ""
+    proxy: str = ""
+
+
+class AccountAPIKeyAutoRequest(BaseModel):
+    access_token: str = ""
+    enabled: bool = False
+
+
+class AccountSummaryRequest(BaseModel):
+    access_token: str = ""
+    email: str = ""
+    user_id: str = ""
 
 
 class AccountUpdateRequest(BaseModel):
+    login_ip: str | None = None
+    login_socks5: str | None = None
     access_token: str = ""
     type: str | None = None
     source_type: str | None = None
     status: str | None = None
-    quota: int | None = None
     proxy: str | None = None
     group_id: str | None = None
 
@@ -106,54 +100,6 @@ class AccountGroupRequest(BaseModel):
     create_only: bool = False
 
 
-class CPAPoolCreateRequest(BaseModel):
-    name: str = ""
-    base_url: str = ""
-    secret_key: str = ""
-
-
-class CPAPoolUpdateRequest(BaseModel):
-    name: str | None = None
-    base_url: str | None = None
-    secret_key: str | None = None
-
-
-class CPAImportRequest(BaseModel):
-    names: list[str] = Field(default_factory=list)
-
-
-class Sub2APIServerCreateRequest(BaseModel):
-    name: str = ""
-    base_url: str = ""
-    email: str = ""
-    password: str = ""
-    api_key: str = ""
-    group_id: str = ""
-    verify_tls: bool = True
-
-
-class Sub2APIServerUpdateRequest(BaseModel):
-    name: str | None = None
-    base_url: str | None = None
-    email: str | None = None
-    password: str | None = None
-    api_key: str | None = None
-    group_id: str | None = None
-    verify_tls: bool | None = None
-
-
-class Sub2APIImportGroupBinding(BaseModel):
-    remote_group_id: str = ""
-    name: str = ""
-    account_ids: list[str] = Field(default_factory=list)
-
-
-class Sub2APIImportRequest(BaseModel):
-    account_ids: list[str] = Field(default_factory=list)
-    group_bindings: list[Sub2APIImportGroupBinding] = Field(default_factory=list)
-    create_account_groups: bool = True
-
-
 class OAuthLoginStartRequest(BaseModel):
     """起始 OAuth 桥。email_hint 可选，仅用于让 OpenAI 登录页预填邮箱。"""
     email_hint: str = ""
@@ -171,15 +117,6 @@ def _account_payload_token(item: dict[str, Any]) -> str:
 
 def _unique_tokens(tokens: list[str]) -> list[str]:
     return list(dict.fromkeys(str(token or "").strip() for token in tokens if str(token or "").strip()))
-
-
-def _download_timestamp() -> str:
-    return datetime.now().strftime("%Y%m%d-%H%M%S")
-
-
-def _safe_export_name(value: str, fallback: str) -> str:
-    clean = re.sub(r"[^A-Za-z0-9._-]+", "-", value.strip()).strip("-._")
-    return (clean or fallback)[:80]
 
 
 def _clean_text(value: object) -> str:
@@ -278,119 +215,30 @@ def _upsert_account_group(body: AccountGroupRequest) -> dict[str, Any]:
     return {"group": item, **_account_group_payload(updated.get("account_groups", []))}
 
 
-def _truthy_value(value: object, default: bool = False) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    raw = _clean_text(value).lower()
-    if raw in {"1", "true", "yes", "y", "on"}:
-        return True
-    if raw in {"0", "false", "no", "n", "off", "none", "null", ""}:
-        return False
-    return default
-
-
-def _int_value(value: object) -> int:
-    try:
-        return int(float(str(value or "0").strip()))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _account_status_category(account: dict[str, Any]) -> Literal["normal", "limited", "abnormal", "disabled"]:
-    status = _clean_text(account.get("status"))
-    status_key = status.lower()
-    reason_code = _clean_text(account.get("status_reason_code")).lower()
-    error_kind = _clean_text(account.get("last_error_kind")).lower()
-
-    if (
-        status in {"禁用"}
-        or status_key in {"disabled", "auto_disabled"}
-        or reason_code == "disabled"
-        or _truthy_value(account.get("auto_disabled"))
-        or (account.get("enabled") is not None and not _truthy_value(account.get("enabled"), True))
-    ):
-        return "disabled"
-
-    if status in {"限流"} or status_key in {"limited", "rate_limited", "cooling", "backoff"}:
-        return "limited"
-    if status in {"异常"} or status_key in {"abnormal", "invalid", "error", "incomplete"}:
-        return "abnormal"
-
-    limited_reason_codes = {
-        "pro_cooldown",
-        "video_cooldown",
-        "lane_backoff",
-        "lane_degraded",
-        "image_generation_unavailable",
-        "image_degraded_to_fast",
-        "image_quota_exhausted",
-        "text_pending",
-    }
-    limited_error_kinds = {
-        "quota_exhausted",
-        "media_pending",
-        "media_generation_unavailable",
-        "media_degraded",
-        "lane_degraded",
-        "text_pending",
-    }
-    if reason_code in limited_reason_codes or error_kind in limited_error_kinds:
-        return "limited"
-
-    abnormal_reason_codes = {
-        "snlm0e_refresh_failed",
-        "account_invalid",
-        "parse_failure",
-        "upstream_error",
-    }
-    abnormal_error_kinds = {"auth_invalid", "parse_failure", "upstream_error"}
-    if (
-        reason_code in abnormal_reason_codes
-        or error_kind in abnormal_error_kinds
-        or _int_value(account.get("invalid_count")) > 0
-        or _clean_text(account.get("last_refresh_error"))
-        or _clean_text(account.get("last_token_refresh_error"))
-    ):
-        return "abnormal"
-
-    lane_backoff_summary = account.get("lane_backoff_summary")
-    if isinstance(lane_backoff_summary, dict) and _truthy_value(lane_backoff_summary.get("active")):
-        return "limited"
-
-    return "normal"
-
-
-def _account_status_label(
-        category: Literal["normal", "limited", "abnormal", "disabled"],
-) -> str:
-    return {
-        "normal": "正常",
-        "limited": "限流",
-        "abnormal": "异常",
-        "disabled": "禁用",
-    }[category]
-
-
-def _account_status_payload(account: dict[str, Any]) -> dict[str, str]:
-    category = _account_status_category(account)
-    return {
-        "status_category": category,
-        "status_label": _account_status_label(category),
-    }
-
-
 def _account_for_api(account: dict[str, Any]) -> dict[str, Any]:
-    # Browser session material is retained only for server-side checkout and
-    # future explicit payment operations.  Listing accounts must not broadcast
-    # it to the admin SPA or SSE consumers.
-    item = dict(account)
-    for key in ("cookie_header", "session_token", "refresh_token", "id_token"):
+    # Old records remain intact on disk. Omit retired metadata from the UI.
+    item = {
+        key: value for key, value in account.items()
+        if not key.startswith(("checkout_", "image_", "pix_", "upi_"))
+        and key not in {"quota", "limits_progress", "restore_at", "default_model_slug"}
+    }
+    for key in (
+        "cookie_header",
+        "session_token",
+        "refresh_token",
+        "id_token",
+        "platform_access_token",
+        "platform_refresh_token",
+        "platform_id_token",
+        "platform_error",
+        "api_key",
+    ):
         item.pop(key, None)
     return {
         **item,
-        **_account_status_payload(item),
+        **network_record(item),
+        "openai_api_key": openai_api_key_service.summary_for_account(item),
+        **account_status_payload(item),
     }
 
 
@@ -398,58 +246,12 @@ def _accounts_for_api(items: object) -> list[dict[str, Any]]:
     return [_account_for_api(item) for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
-def _checkout_final_url(account: dict[str, Any]) -> str:
-    final_url = _clean_text(account.get("checkout_final_url"))
-    if final_url:
-        return final_url
-    if _clean_text(account.get("checkout_final_kind")):
-        return _clean_text(account.get("checkout_url"))
-    return ""
-
-
-def _checkout_expiry_epoch(account: dict[str, Any]) -> float | None:
-    for key in ("checkout_qr_expires_at_unix", "checkout_qr_expires_at"):
-        value = account.get(key)
-        if value in (None, ""):
-            continue
-        try:
-            epoch = float(value)
-        except (TypeError, ValueError):
-            raw = _clean_text(value)
-            if not raw:
-                continue
-            try:
-                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            epoch = parsed.timestamp()
-        if epoch > 1_000_000_000_000:
-            epoch /= 1000
-        if epoch > 0:
-            return epoch
-    return None
-
-
-def _has_unexpired_checkout_link(account: dict[str, Any], *, now: float | None = None) -> bool:
-    if _clean_text(account.get("checkout_link_status")).lower() != "ready":
-        return False
-    final_url = _checkout_final_url(account)
-    if not is_final_checkout_url(final_url, _clean_text(account.get("checkout_channel"))):
-        return False
-    expires_at = _checkout_expiry_epoch(account)
-    return expires_at is not None and expires_at > (time.time() if now is None else now)
-
-
 def _status_matches_filter(account: dict[str, Any], status_filter: str) -> bool:
     status_filter = status_filter.strip().lower()
     if not status_filter or status_filter == "all":
         return True
-    if status_filter == "valid_checkout":
-        return _has_unexpired_checkout_link(account)
     if status_filter in {"normal", "limited", "abnormal", "disabled"}:
-        return _account_status_category(account) == status_filter
+        return account_status_category(account) == status_filter
     status = _clean_text(account.get("status"))
     status_map = {
         "normal": "\u6b63\u5e38",
@@ -461,21 +263,30 @@ def _status_matches_filter(account: dict[str, Any], status_filter: str) -> bool:
     return status == expected if expected else status.lower() == status_filter
 
 
-def _account_matches_keyword(account: dict[str, Any], keyword: str) -> bool:
-    needle = keyword.strip().lower()
-    if not needle:
-        return True
-    fields = (
-        account.get("access_token"),
-        account.get("email"),
-        account.get("user_id"),
-        account.get("type"),
-        account.get("source_type"),
-        account.get("status"),
-        account.get("proxy"),
-        account.get("group_id"),
-    )
-    return any(needle in _clean_text(value).lower() for value in fields)
+def _directory_matches(items, keyword, status, group_id, labels):
+    terms = search_terms(keyword)
+    groups = {
+        _account_group_id(g.get("id")): g.get("name", "") for g in _config_dict_list("account_groups")
+    } if terms else {}
+    for item in items:
+        if not _status_matches_filter(item, status) or not _account_matches_group(item, group_id):
+            continue
+        if terms:
+            group = _clean_text(item.get("group_id"))
+            label = labels.get(account_identity(item), {})
+            if not matches_directory(
+                item, terms, groups.get(group, "") if group else "未分组",
+                label.get("masked_key", "") + " " + label.get("api_key", ""), account_status_label(account_status_category(item)),
+            ):
+                continue
+        yield item
+
+
+def _checked_network(item: dict) -> dict:
+    try:
+        return network_record(item, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
 
 def _account_matches_group(account: dict[str, Any], group_id: str) -> bool:
@@ -497,12 +308,8 @@ def _accounts_page(
         group_id: str,
 ) -> dict[str, Any]:
     items = account_service.list_accounts()
-    filtered = [
-        item for item in items
-        if _account_matches_keyword(item, keyword)
-        and _status_matches_filter(item, status)
-        and _account_matches_group(item, group_id)
-    ]
+    labels = openai_api_key_service.directory_labels(include_keys=True) if keyword.strip() else {}
+    filtered = list(_directory_matches(items, keyword, status, group_id, labels))
     safe_page = max(1, page)
     safe_page_size = max(1, min(page_size, 500))
     start = (safe_page - 1) * safe_page_size
@@ -531,75 +338,71 @@ def _import_abnormal_tokens(access_tokens: list[str]) -> list[str]:
     return result
 
 
-def _account_zip_bytes(items: list[dict[str, str]]) -> bytes:
-    buf = io.BytesIO()
-    used_names: set[str] = set()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
-        for index, item in enumerate(items, start=1):
-            raw_name = item.get("email") or item.get("account_id") or f"account-{index:03d}"
-            base_name = _safe_export_name(raw_name, f"account-{index:03d}")
-            name = base_name
-            suffix = 2
-            while name in used_names:
-                name = f"{base_name}-{suffix}"
-                suffix += 1
-            used_names.add(name)
-            archive.writestr(
-                f"{name}.json",
-                json.dumps(item, ensure_ascii=False, indent=2) + "\n",
-            )
-    return buf.getvalue()
+def _headless_reauthorize(account: dict[str, Any], body: AccountAPIKeyRequest) -> dict[str, Any]:
+    """Refresh one existing account through the browser-free protocol core."""
+    email = _clean_text(account.get("email"))
+    if not email:
+        raise HTTPException(status_code=400, detail={"error": "账号缺少邮箱，无法无头重新登录"})
+    if not body.password.strip() and not body.otp_url.strip():
+        raise HTTPException(status_code=400, detail={"error": "请输入账号密码或收码 API"})
+
+    saved_proxy = account.get("proxy") if isinstance(account.get("proxy"), str) else ""
+    proxy = body.proxy.strip() or (saved_proxy if "://" in saved_proxy else "")
+    login_request = BatchLoginRequest(
+        accounts=[BatchLoginAccount(
+            email=email,
+            password=body.password,
+            totp_secret=body.totp_secret,
+            otp_url=body.otp_url,
+            proxy=proxy,
+        )],
+        proxy=proxy,
+        concurrency=1,
+    )
+    response = _run_batch_login(login_request)
+    results = response.get("results") or []
+    item = results[0] if results and isinstance(results[0], dict) else {}
+    if not item.get("ok"):
+        detail = _clean_text(item.get("error")) or "无头登录失败，请检查账号信息和网络代理"
+        raise HTTPException(status_code=400, detail={"error": detail})
+    new_token = _clean_text(item.get("access_token"))
+    if not new_token:
+        raise HTTPException(status_code=502, detail={"error": "无头登录成功，但登录核心没有返回账号会话"})
+    if not _clean_text(item.get("platform_access_token")) or not _clean_text(item.get("platform_refresh_token")):
+        detail = _clean_text(item.get("platform_error")) or "登录核心未返回 Platform 授权"
+        raise HTTPException(status_code=400, detail={"error": f"无头登录成功，但 Platform 授权失败：{detail}"})
+
+    old_token = _account_payload_token(account)
+    cleaned = {
+        **account,
+        "email": email,
+        "access_token": new_token,
+        "account_id": _clean_text(item.get("account_id")) or _clean_text(account.get("account_id")),
+        "type": _clean_text(item.get("plan")) or _clean_text(account.get("type")) or "free",
+        "source_type": "batch-login",
+        "status": "正常",
+        "proxy": proxy,
+        "session_token": _clean_text(item.get("session_token")),
+        "cookie_header": _clean_text(item.get("cookie_header")),
+        "login_ip": _clean_text(item.get("login_ip")),
+        "login_socks5": _clean_text(item.get("login_socks5")),
+        "login_ip_source": _clean_text(item.get("login_ip_source")),
+        "login_network_at": _clean_text(item.get("login_network_at")),
+    }
+    for key in ("platform_access_token", "platform_refresh_token", "platform_id_token", "platform_error"):
+        cleaned.pop(key, None)
+    account_service.add_account_items([cleaned], return_items=False)
+    if old_token and old_token != new_token:
+        account_service.delete_accounts([old_token], return_items=False, archive=False)
+    openai_api_key_service.import_credentials({**item, "email": email})
+    updated = account_service.get_account(new_token)
+    if updated is None:
+        raise HTTPException(status_code=500, detail={"error": "无头登录成功，但账号更新失败，请刷新列表后重试"})
+    return updated
 
 
 def create_router() -> APIRouter:
     router = APIRouter()
-
-    @router.get("/api/auth/users")
-    async def list_user_keys(authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        return {"items": auth_service.list_keys(role="user")}
-
-    @router.post("/api/auth/users")
-    async def create_user_key(body: UserKeyCreateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        try:
-            item, raw_key = auth_service.create_key(role="user", name=body.name)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        return {"item": item, "key": raw_key, "items": auth_service.list_keys(role="user")}
-
-    @router.post("/api/auth/users/{key_id}")
-    async def update_user_key(
-            key_id: str,
-            body: UserKeyUpdateRequest,
-            authorization: str | None = Header(default=None),
-    ):
-        require_admin(authorization)
-        updates = {
-            key: value
-            for key, value in {
-                "name": body.name,
-                "enabled": body.enabled,
-                "key": body.key,
-            }.items()
-            if value is not None
-        }
-        if not updates:
-            raise HTTPException(status_code=400, detail={"error": "还没有检测到改动，请修改后再保存"})
-        try:
-            item = auth_service.update_key(key_id, updates, role="user")
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        if item is None:
-            raise HTTPException(status_code=404, detail={"error": "这条用户密钥不存在，可能已经被删除"})
-        return {"item": item, "items": auth_service.list_keys(role="user")}
-
-    @router.delete("/api/auth/users/{key_id}")
-    async def delete_user_key(key_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        if not auth_service.delete_key(key_id, role="user"):
-            raise HTTPException(status_code=404, detail={"error": "这条用户密钥不存在，可能已经被删除"})
-        return {"items": auth_service.list_keys(role="user")}
 
     @router.get("/api/accounts")
     async def get_accounts(
@@ -618,6 +421,86 @@ def create_router() -> APIRouter:
             status=status,
             group_id=group_id,
         )
+
+    @router.get("/api/accounts/key-labels")
+    async def key_labels(
+            keyword: str = "", status: str = "all", group_id: str = "all",
+            authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        labels = openai_api_key_service.directory_labels()
+        matches = _directory_matches(account_service.list_accounts(), keyword, status, group_id, labels)
+        rows = []
+        for account in matches:
+            label = labels.get(account_identity(account))
+            if label and label.get("masked_key"):
+                rows.append({"email": _clean_text(account.get("email")), **label})
+        return {"items": rows}
+
+    @router.get("/api/accounts/key-export")
+    async def key_export(
+            keyword: str = "", status: str = "all", group_id: str = "all",
+            authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        labels = openai_api_key_service.directory_labels(include_keys=True)
+        matches = _directory_matches(account_service.list_accounts(), keyword, status, group_id, labels)
+        rows = []
+        for account in matches:
+            label = labels.get(account_identity(account))
+            if label and label.get("api_key"):
+                rows.append({"email": _clean_text(account.get("email")), **label})
+        return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/accounts/row-summary")
+    async def row_summary(body: AccountSummaryRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        email, user_id = body.email.strip().casefold(), body.user_id.strip()
+        if not email and not user_id:
+            raise HTTPException(status_code=400, detail={"error": "该账号没有可用于定位的邮箱或用户 ID"})
+        rows = [item for item in account_service.list_accounts()
+                if (not email or _clean_text(item.get("email")).casefold() == email)
+                and (not user_id or _clean_text(item.get("user_id")) == user_id)]
+        if len(rows) != 1:
+            raise HTTPException(status_code=409 if rows else 404, detail={"error": "无法唯一定位账号，请刷新列表"})
+        account = rows[0]
+        summary = openai_api_key_service.summary_for_account(account)
+        public_fields = ("has_key", "masked_key", "key_name", "created_at", "key_expires_at", "key_never_expires",
+                         "has_platform_credentials", "auto_extract", "balance", "total_granted", "total_used",
+                         "credit_expires_at", "currency", "last_checked_at", "status")
+        return {
+            "openai_api_key": {key: summary[key] for key in public_fields if key in summary},
+            **network_record(account),
+        }
+
+    @router.post("/api/accounts/refresh-key")
+    async def refresh_key(body: AccountSummaryRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        if body.access_token:
+            account = account_service.get_account(body.access_token)
+            rows = [account] if account else []
+        else:
+            email, user_id = body.email.strip().casefold(), body.user_id.strip()
+            if not email and not user_id:
+                raise HTTPException(status_code=400, detail={"error": "缺少账号标识"})
+            rows = [item for item in account_service.list_accounts()
+                    if (not email or _clean_text(item.get("email")).casefold() == email)
+                    and (not user_id or _clean_text(item.get("user_id")) == user_id)]
+        if len(rows) != 1:
+            raise HTTPException(status_code=409 if rows else 404, detail={"error": "无法唯一定位账号，请刷新列表"})
+        account = rows[0]
+        failure = ""
+        try:
+            await run_in_threadpool(openai_api_key_service.refresh, account)
+        except OpenAIAPIKeyError as exc:
+            failure = str(exc)
+        except Exception:
+            failure = "上游连接失败，请稍后重试"
+        return JSONResponse({
+            "openai_api_key": openai_api_key_service.summary_for_account(account),
+            "refresh_error": failure,
+            **network_record(account),
+        }, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/account-groups")
     async def list_account_groups(authorization: str | None = Header(default=None)):
@@ -652,8 +535,38 @@ def create_router() -> APIRouter:
 
     @router.post("/api/accounts")
     async def create_accounts(body: AccountCreateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        account_payloads = [item for item in body.accounts if isinstance(item, dict)]
+        creator = str(require_admin(authorization)["name"])
+        account_payloads = []
+        credential_payloads = []
+        for item in body.accounts:
+            if not isinstance(item, dict):
+                continue
+            credential_payloads.append(dict(item))
+            cleaned = dict(item)
+            cleaned["created_by_admin"] = creator
+            cleaned.update(_checked_network(item))
+            for key in ("platform_access_token", "platform_refresh_token", "platform_id_token", "platform_error"):
+                cleaned.pop(key, None)
+            account_payloads.append(cleaned)
+        replaced_tokens: list[str] = []
+        existing_accounts = account_service.list_accounts()
+        for payload in account_payloads:
+            email = _clean_text(payload.get("email")).lower()
+            new_token = _account_payload_token(payload)
+            if not email or not new_token:
+                continue
+            for existing in existing_accounts:
+                old_token = _account_payload_token(existing)
+                if _clean_text(existing.get("email")).lower() != email or not old_token or old_token == new_token:
+                    continue
+                replaced_tokens.append(old_token)
+                payload["created_by_admin"] = existing.get("created_by_admin", "")
+                for field in ("proxy", "group_id", "created_at", "login_ip", "login_socks5", "login_network_at", "login_ip_source"):
+                    if field.startswith("login_") and payload.get("login_network_at"):
+                        continue
+                    if payload.get(field) in (None, "") and existing.get(field) not in (None, ""):
+                        payload[field] = existing[field]
+        replaced_tokens = _unique_tokens(replaced_tokens)
         payload_tokens = [_account_payload_token(item) for item in account_payloads]
         tokens = _unique_tokens([*body.tokens, *payload_tokens])
         if not tokens:
@@ -663,11 +576,17 @@ def create_router() -> APIRouter:
             payload_token_set = set(_unique_tokens(payload_tokens))
             extra_tokens = [token for token in tokens if token not in payload_token_set]
             if extra_tokens:
-                extra_result = account_service.add_accounts(extra_tokens, return_items=body.return_items)
+                extra_result = account_service.add_accounts(extra_tokens, return_items=body.return_items, created_by_admin=creator)
                 result["added"] = int(result.get("added") or 0) + int(extra_result.get("added") or 0)
                 result["skipped"] = int(result.get("skipped") or 0) + int(extra_result.get("skipped") or 0)
         else:
-            result = account_service.add_accounts(tokens, return_items=body.return_items)
+            result = account_service.add_accounts(tokens, return_items=body.return_items, created_by_admin=creator)
+        for credential_payload in credential_payloads:
+            openai_api_key_service.import_credentials(credential_payload)
+        if replaced_tokens:
+            # Re-authentication replaces the ChatGPT token, not the logical
+            # account. Keep the independent Platform/API-key archive intact.
+            account_service.delete_accounts(replaced_tokens, return_items=False, archive=False)
         if not body.refresh:
             return {
                 **result,
@@ -692,7 +611,11 @@ def create_router() -> APIRouter:
         tokens = [str(token or "").strip() for token in body.tokens if str(token or "").strip()]
         if not tokens:
             raise HTTPException(status_code=400, detail={"error": "tokens is required"})
-        return account_service.delete_accounts(tokens, return_items=False)
+        selected_accounts = [account for token in tokens if (account := account_service.get_account(token))]
+        result = account_service.delete_accounts(tokens, return_items=False)
+        for account in selected_accounts:
+            openai_api_key_service.remove_credentials(account)
+        return result
 
     @router.post("/api/accounts/import-cleanup")
     async def cleanup_imported_abnormal_accounts(
@@ -746,107 +669,63 @@ def create_router() -> APIRouter:
             progress["result"] = {**result, "items": _accounts_for_api(result.get("items", []))}
         return progress
 
-    @router.post("/api/accounts/export")
-    async def export_accounts(body: AccountExportRequest, authorization: str | None = Header(default=None)):
+    @router.post("/api/accounts/recharge-info")
+    async def query_recharge_info(
+            body: AccountAPIKeyRequest,
+            authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
-        access_tokens = _unique_tokens(body.access_tokens)
-        timestamp = _download_timestamp()
-
-        if body.format == "agent_identity":
-            selected = set(access_tokens)
-            accounts = [
-                account
-                for account in account_service.list_accounts()
-                if not selected or _account_payload_token(account) in selected
-            ]
-            auth_items: list[dict[str, Any]] = []
-            errors: list[str] = []
-            for account in accounts:
-                try:
-                    auth_items.append(ensure_openai_agent_identity(account))
-                except Exception as exc:
-                    label = _clean_text(account.get("email")) or "unknown account"
-                    errors.append(f"{label}: {str(exc)[:200]}")
-            if not auth_items:
-                detail = "；".join(errors[:3]) or "没有可导出的 Agent Identity"
-                raise HTTPException(status_code=400, detail={"error": detail})
-            if len(auth_items) == 1:
-                return Response(
-                    json.dumps(auth_items[0], ensure_ascii=False, indent=2) + "\n",
-                    media_type="application/json",
-                    headers={
-                        "Cache-Control": "no-store",
-                        "Content-Disposition": 'attachment; filename="auth.json"',
-                    },
-                )
-            archive = io.BytesIO()
-            used_names: set[str] = set()
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-                for index, auth_json in enumerate(auth_items, start=1):
-                    identity = auth_json.get("agent_identity") if isinstance(auth_json, dict) else {}
-                    identity = identity if isinstance(identity, dict) else {}
-                    base_name = _safe_export_name(
-                        _clean_text(identity.get("email")),
-                        f"account-{index}",
-                    )
-                    name = base_name
-                    suffix = 2
-                    while name in used_names:
-                        name = f"{base_name}-{suffix}"
-                        suffix += 1
-                    used_names.add(name)
-                    bundle.writestr(
-                        f"{name}/auth.json",
-                        json.dumps(auth_json, ensure_ascii=False, indent=2) + "\n",
-                    )
-            return Response(
-                archive.getvalue(),
-                media_type="application/zip",
-                headers={
-                    "Cache-Control": "no-store",
-                    "Content-Disposition": f'attachment; filename="openai-agent-identities-{timestamp}.zip"',
-                },
-            )
-
-        items = account_service.build_export_items(access_tokens)
-        if not items:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": "没有可导出的完整账号，需要同时有 access_token、refresh_token 和 id_token"},
-            )
-
-        if body.format in {"zip", "cpa"}:
-            content = _account_zip_bytes(items)
-            return Response(
-                content,
-                media_type="application/zip",
-                headers={"Content-Disposition": f'attachment; filename="codex-accounts-cpa-{timestamp}.zip"'},
-            )
-
-        if body.format == "sub2api":
-            payload = {
-                "exported_at": datetime.now(timezone.utc).isoformat(),
-                "proxies": [],
-                "accounts": [build_openai_oauth_export_account(item) for item in items],
-            }
-            return Response(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                media_type="application/json",
-                headers={"Content-Disposition": f'attachment; filename="openai-accounts-sub2api-{timestamp}.json"'},
-            )
-
-        payload: dict[str, str] | list[dict[str, str]] = items[0] if len(items) == 1 else items
-        return Response(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            media_type="application/json",
-            headers={"Content-Disposition": f'attachment; filename="codex-accounts-{timestamp}.json"'},
+        token = body.access_token.strip()
+        account = account_service.get_account(token) if token else None
+        if account is None:
+            raise HTTPException(status_code=404, detail={"error": "account not found"})
+        active_token = await run_in_threadpool(account_service.refresh_access_token, token)
+        account = account_service.get_account(active_token or token) or account
+        try:
+            result = await run_in_threadpool(openai_billing_service.query, account)
+        except OpenAIBillingError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        await run_in_threadpool(
+            account_service.update_account,
+            _account_payload_token(account),
+            {"recharge_info": result},
+            True,
         )
+        return result
 
-    @router.get("/api/accounts/agent-identities")
-    async def list_agent_identities(authorization: str | None = Header(default=None)):
+    @router.post("/api/accounts/openai-api-key/extract")
+    async def extract_openai_api_key(
+            body: AccountAPIKeyRequest,
+            authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
-        items = openai_agent_identity_store.summary()
-        return {"total": len(items), "items": items}
+        token = body.access_token.strip()
+        account = account_service.get_account(token) if token else None
+        if account is None:
+            raise HTTPException(status_code=404, detail={"error": "account not found"})
+        if body.password.strip() or body.otp_url.strip():
+            account = await run_in_threadpool(_headless_reauthorize, account, body)
+        try:
+            result = await run_in_threadpool(openai_api_key_service.extract, account)
+        except OpenAIAPIKeyError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {**result, "account": _account_for_api(account)}
+
+    @router.post("/api/accounts/openai-api-key/auto")
+    async def set_openai_api_key_auto(
+            body: AccountAPIKeyAutoRequest,
+            authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        token = body.access_token.strip()
+        account = account_service.get_account(token) if token else None
+        if account is None:
+            raise HTTPException(status_code=404, detail={"error": "account not found"})
+        try:
+            item = await run_in_threadpool(openai_api_key_service.set_auto, account, body.enabled)
+        except OpenAIAPIKeyError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"item": item, "account": _account_for_api(account)}
 
     @router.post("/api/accounts/update")
     async def update_account(body: AccountUpdateRequest, authorization: str | None = Header(default=None)):
@@ -860,9 +739,9 @@ def create_router() -> APIRouter:
                 "type": body.type,
                 "source_type": body.source_type,
                 "status": body.status,
-                "quota": body.quota,
                 "proxy": body.proxy,
                 "group_id": body.group_id,
+                **_checked_network({"login_ip": body.login_ip, "login_socks5": body.login_socks5}),
             }.items()
             if value is not None
         }
@@ -935,7 +814,7 @@ def create_router() -> APIRouter:
             authorization: str | None = Header(default=None),
     ):
         """收用户从浏览器抓回的 callback URL / code，换出 token 三件套并落盘。"""
-        require_admin(authorization)
+        creator = str(require_admin(authorization)["name"])
         # 入参日志：截断敏感字段，仅保留前几位，方便排错而不泄密
         cb_preview = (body.callback or "")[:80]
         sid_preview = (body.session_id or "")[:8]
@@ -954,6 +833,7 @@ def create_router() -> APIRouter:
             "refresh_token": tokens["refresh_token"],
             "id_token": tokens["id_token"],
             "source_type": "oauth_login",
+            "created_by_admin": creator,
         }
         add_result = await run_in_threadpool(account_service.add_account_items, [payload])
         refresh_result = await run_in_threadpool(
@@ -965,158 +845,5 @@ def create_router() -> APIRouter:
             "errors": refresh_result.get("errors", []),
             "items": _accounts_for_api(refresh_result.get("items", add_result.get("items", []))),
         }
-
-    @router.get("/api/cpa/pools")
-    async def list_cpa_pools(authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        return {"pools": sanitize_cpa_pools(cpa_config.list_pools())}
-
-    @router.post("/api/cpa/pools")
-    async def create_cpa_pool(body: CPAPoolCreateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        if not body.base_url.strip():
-            raise HTTPException(status_code=400, detail={"error": "base_url is required"})
-        if not body.secret_key.strip():
-            raise HTTPException(status_code=400, detail={"error": "secret_key is required"})
-        pool = cpa_config.add_pool(name=body.name, base_url=body.base_url, secret_key=body.secret_key)
-        return {"pool": sanitize_cpa_pool(pool), "pools": sanitize_cpa_pools(cpa_config.list_pools())}
-
-    @router.post("/api/cpa/pools/{pool_id}")
-    async def update_cpa_pool(pool_id: str, body: CPAPoolUpdateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        pool = cpa_config.update_pool(pool_id, body.model_dump(exclude_none=True))
-        if pool is None:
-            raise HTTPException(status_code=404, detail={"error": "pool not found"})
-        return {"pool": sanitize_cpa_pool(pool), "pools": sanitize_cpa_pools(cpa_config.list_pools())}
-
-    @router.delete("/api/cpa/pools/{pool_id}")
-    async def delete_cpa_pool(pool_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        if not cpa_config.delete_pool(pool_id):
-            raise HTTPException(status_code=404, detail={"error": "pool not found"})
-        return {"pools": sanitize_cpa_pools(cpa_config.list_pools())}
-
-    @router.get("/api/cpa/pools/{pool_id}/files")
-    async def cpa_pool_files(pool_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        pool = cpa_config.get_pool(pool_id)
-        if pool is None:
-            raise HTTPException(status_code=404, detail={"error": "pool not found"})
-        return {"pool_id": pool_id, "files": await run_in_threadpool(list_remote_files, pool)}
-
-    @router.post("/api/cpa/pools/{pool_id}/import")
-    async def cpa_pool_import(pool_id: str, body: CPAImportRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        pool = cpa_config.get_pool(pool_id)
-        if pool is None:
-            raise HTTPException(status_code=404, detail={"error": "pool not found"})
-        try:
-            job = cpa_import_service.start_import(pool, body.names)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        return {"import_job": job}
-
-    @router.get("/api/cpa/pools/{pool_id}/import")
-    async def cpa_pool_import_progress(pool_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        pool = cpa_config.get_pool(pool_id)
-        if pool is None:
-            raise HTTPException(status_code=404, detail={"error": "pool not found"})
-        return {"import_job": pool.get("import_job")}
-
-    @router.get("/api/sub2api/servers")
-    async def list_sub2api_servers(authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        return {"servers": sanitize_sub2api_servers(sub2api_config.list_servers())}
-
-    @router.post("/api/sub2api/servers")
-    async def create_sub2api_server(body: Sub2APIServerCreateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        if not body.base_url.strip():
-            raise HTTPException(status_code=400, detail={"error": "base_url is required"})
-        has_login = body.email.strip() and body.password.strip()
-        has_api_key = bool(body.api_key.strip())
-        if not has_login and not has_api_key:
-            raise HTTPException(status_code=400, detail={"error": "email+password or api_key is required"})
-        server = sub2api_config.add_server(
-            name=body.name,
-            base_url=body.base_url,
-            email=body.email,
-            password=body.password,
-            api_key=body.api_key,
-            group_id=body.group_id,
-            verify_tls=body.verify_tls,
-        )
-        return {"server": sanitize_sub2api_server(server), "servers": sanitize_sub2api_servers(sub2api_config.list_servers())}
-
-    @router.post("/api/sub2api/servers/{server_id}")
-    async def update_sub2api_server(server_id: str, body: Sub2APIServerUpdateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        server = sub2api_config.update_server(server_id, body.model_dump(exclude_none=True))
-        if server is None:
-            raise HTTPException(status_code=404, detail={"error": "server not found"})
-        return {"server": sanitize_sub2api_server(server), "servers": sanitize_sub2api_servers(sub2api_config.list_servers())}
-
-    @router.delete("/api/sub2api/servers/{server_id}")
-    async def delete_sub2api_server(server_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        if not sub2api_config.delete_server(server_id):
-            raise HTTPException(status_code=404, detail={"error": "server not found"})
-        return {"servers": sanitize_sub2api_servers(sub2api_config.list_servers())}
-
-    @router.get("/api/sub2api/servers/{server_id}/groups")
-    async def sub2api_server_groups(server_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        server = sub2api_config.get_server(server_id)
-        if server is None:
-            raise HTTPException(status_code=404, detail={"error": "server not found"})
-        try:
-            groups = await run_in_threadpool(sub2api_list_remote_groups, server)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail={"error": str(exc)}) from exc
-        return {"server_id": server_id, "groups": groups}
-
-    @router.get("/api/sub2api/servers/{server_id}/accounts")
-    async def sub2api_server_accounts(
-        server_id: str,
-        group_id: str | None = Query(default=None),
-        authorization: str | None = Header(default=None),
-    ):
-        require_admin(authorization)
-        server = sub2api_config.get_server(server_id)
-        if server is None:
-            raise HTTPException(status_code=404, detail={"error": "server not found"})
-        if group_id is not None:
-            server = {**server, "group_id": group_id}
-        try:
-            accounts = await run_in_threadpool(sub2api_list_remote_accounts, server)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail={"error": str(exc)}) from exc
-        return {"server_id": server_id, "accounts": accounts}
-
-    @router.post("/api/sub2api/servers/{server_id}/import")
-    async def sub2api_server_import(server_id: str, body: Sub2APIImportRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        server = sub2api_config.get_server(server_id)
-        if server is None:
-            raise HTTPException(status_code=404, detail={"error": "server not found"})
-        try:
-            job = sub2api_import_service.start_import(
-                server,
-                body.account_ids,
-                group_bindings=[binding.model_dump() for binding in body.group_bindings],
-                create_account_groups=body.create_account_groups,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        return {"import_job": job}
-
-    @router.get("/api/sub2api/servers/{server_id}/import")
-    async def sub2api_server_import_progress(server_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        server = sub2api_config.get_server(server_id)
-        if server is None:
-            raise HTTPException(status_code=404, detail={"error": "server not found"})
-        return {"import_job": server.get("import_job")}
 
     return router

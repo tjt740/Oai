@@ -6,7 +6,7 @@ import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import type { useAccountBulkProgressRuntime } from './accountBulkProgressRuntime'
 
-export type AccountBulkAction = 'refresh' | 'reset' | 'enable' | 'disable' | 'delete'
+export type AccountBulkAction = 'refresh' | 'enable' | 'disable' | 'delete'
 
 type AccountSelectionAdapter = {
   selectedIds: Ref<string[]>
@@ -69,7 +69,6 @@ function normalizeErrorList(errors: unknown) {
 function bulkActionMeta(action: AccountBulkAction) {
   return {
     refresh: { title: '批量刷新账号信息', confirmText: '确认刷新', successText: '批量刷新完成' },
-    reset: { title: '批量重置账号状态', confirmText: '确认重置', successText: '批量重置完成' },
     enable: { title: '批量启用账号', confirmText: '确认启用', successText: '批量启用完成' },
     disable: { title: '批量禁用账号', confirmText: '确认禁用', successText: '批量禁用完成' },
     delete: { title: '批量删除账号', confirmText: '确认删除', successText: '批量删除完成' },
@@ -89,7 +88,7 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
 
     const confirmed = await confirmDialog.ask({
       title,
-      message: `即将按每批 ${options.refreshBatchSize} 个刷新 ${targetIds.length} 个账号的信息和额度，是否继续？`,
+      message: `即将按每批 ${options.refreshBatchSize} 个刷新 ${targetIds.length} 个账号的信息，是否继续？`,
       confirmText: '开始刷新',
       cancelText: '取消',
     })
@@ -154,11 +153,11 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
   }
 
   async function refreshSelectedAccounts() {
-    await refreshAccountsWithProgress(options.accountSelection.selectedIds.value, '刷新选中账号信息和额度')
+    await refreshAccountsWithProgress(options.accountSelection.selectedIds.value, '刷新选中账号信息')
   }
 
   async function refreshAllAccounts() {
-    const title = '刷新所有账号信息和额度'
+    const title = '刷新所有账号信息'
     const totalHint = options.accountAllTotal.value || options.accountListTotal.value || options.accounts.value.length
     if (!totalHint) {
       toast.warning('没有可刷新的账号')
@@ -167,7 +166,7 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
 
     const confirmed = await confirmDialog.ask({
       title,
-      message: `即将刷新全部 ${totalHint} 个账号的信息和额度，可能触发大量外部 ChatGPT 请求。是否继续？`,
+      message: `即将刷新全部 ${totalHint} 个账号的信息，可能触发大量外部 ChatGPT 请求。是否继续？`,
       confirmText: '开始刷新',
       cancelText: '取消',
     })
@@ -240,7 +239,6 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
             total: targetIds.length,
             processed,
             done: processed >= targetIds.length,
-            total_quota: 0,
           })
         }
       }
@@ -250,7 +248,6 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
       options.bulkProgress.finish({
         total: targetIds.length,
         processed,
-        total_quota: 0,
       })
       return { success_count: successCount, errors, stopped, processed, processed_ids: processedIds }
     } finally {
@@ -266,30 +263,28 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
     }
 
     if (action === 'refresh') {
-      await refreshAccountsWithProgress(targetIds, '批量刷新账号信息和额度')
+      await refreshAccountsWithProgress(targetIds, '批量刷新账号信息')
       return
     }
 
     const actionMeta = bulkActionMeta(action)
     const confirmed = await confirmDialog.ask({
       title: actionMeta.title,
-      message: `确认对选中的 ${targetIds.length} 个账号执行该操作吗？`,
+      message: action === 'delete'
+        ? `确认删除选中的 ${targetIds.length} 个账号吗？删除后无法恢复，账号资料中会保留脱敏记录。`
+        : `确认对选中的 ${targetIds.length} 个账号执行该操作吗？`,
       confirmText: actionMeta.confirmText,
       cancelText: '取消',
     })
     if (!confirmed) return
 
     try {
-      let result: AccountBulkMutationSummary
-      if (action === 'enable') {
-        result = await runBulkMutationWithProgress(actionMeta.title, targetIds, accountsApi.bulkEnable)
-      } else if (action === 'disable') {
-        result = await runBulkMutationWithProgress(actionMeta.title, targetIds, accountsApi.bulkDisable)
-      } else if (action === 'delete') {
-        result = await runBulkMutationWithProgress(actionMeta.title, targetIds, accountsApi.bulkDelete)
-      } else {
-        result = await runBulkMutationWithProgress(actionMeta.title, targetIds, accountsApi.bulkEnable)
-      }
+      const mutate = {
+        enable: accountsApi.bulkEnable,
+        disable: accountsApi.bulkDisable,
+        delete: accountsApi.bulkDelete,
+      }[action]
+      const result = await runBulkMutationWithProgress(actionMeta.title, targetIds, mutate)
 
       const errors = Array.isArray(result.errors) ? result.errors.filter(Boolean) : []
       if (result.stopped) {
@@ -342,7 +337,6 @@ export function useAccountBulkActionsRuntime(options: AccountBulkActionsRuntimeO
       options.bulkProgress.finish({
         total: targetIds.length,
         processed: targetIds.length,
-        total_quota: 0,
       })
       toast.success(`已绑定 ${result.updated || 0} 个账号`)
       options.applyAccountGroupsPayload({ groups: result.groups, proxy_groups: options.proxyGroups.value })

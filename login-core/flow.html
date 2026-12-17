@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>业务链路总览 · ChatGPT 协议登录</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.7 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; background: #f5f6f8; color: #1f2329; }
+  .wrap { max-width: 860px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #6b7280; font-size: 13px; margin-bottom: 20px; }
+  .services { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  .svc { background: #fff; border-radius: 10px; padding: 10px 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #d1d5db; }
+  .dot.on { background: #10b981; }
+  .dot.off { background: #ef4444; }
+  .step { display: flex; gap: 16px; }
+  .rail { display: flex; flex-direction: column; align-items: center; }
+  .num { width: 28px; height: 28px; border-radius: 50%; background: #2563eb; color: #fff; font-size: 14px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .line { width: 2px; flex: 1; background: #d7dce3; min-height: 16px; }
+  .card { flex: 1; background: #fff; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .card h2 { font-size: 15px; margin: 0 0 6px; }
+  .card p { margin: 4px 0; font-size: 13px; color: #4b5563; }
+  .card code { background: #f1f2f4; padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  .actions { margin-top: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  a.btn { display: inline-block; border-radius: 8px; padding: 6px 14px; font-size: 13px; background: #2563eb; color: #fff; text-decoration: none; }
+  a.btn.ghost { background: #eef2f7; color: #1f2329; }
+  .stat { font-size: 13px; color: #059669; font-weight: 600; }
+  .footer { text-align: center; color: #9ca3af; font-size: 12px; margin-top: 8px; }
+  pre { background: #1f2329; color: #e5e7eb; border-radius: 8px; padding: 10px 14px; font-size: 12px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>业务链路总览</h1>
+  <div class="sub">协议登录 → 导入号池 → 余量监控 → 对外 API · 状态每 10 秒自动刷新</div>
+
+  <div class="services">
+    <div class="svc"><span class="dot" id="dot-login"></span>7100 协议登录</div>
+    <div class="svc"><span class="dot" id="dot-panel"></span>8001 gptGrok2api <span class="stat" id="panelAccounts"></span></div>
+    <div class="svc"><span class="dot" id="dot-pool"></span>3000 生图号池</div>
+    <div class="svc" style="color:#9ca3af" id="clock"></div>
+  </div>
+
+  <div class="step">
+    <div class="rail"><div class="num">1</div><div class="line"></div></div>
+    <div class="card">
+      <h2>协议登录（你的账号 → accessToken）</h2>
+      <p>粘贴 Plus / Pro 账号，自动识别邮箱、密码、TOTP、收码 API、代理，走 TLS 协议登录，不启动浏览器、不写文件。</p>
+      <p>产物：<code>accessToken</code> + 套餐（plus / pro）+ 登录耗时。</p>
+      <div class="actions"><a class="btn" href="/" target="_blank">打开登录页</a></div>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="rail"><div class="num">2</div><div class="line"></div></div>
+    <div class="card">
+      <h2>导入号池（accessToken → 账号管理）</h2>
+      <p>登录成功后点「导入面板」，调用 <code>POST /api/accounts</code> 写入 gptGrok2api，入池即自动刷新套餐与额度。</p>
+      <p>也支持手动添加、OAuth 登录、Session JSON / CPA / Sub2API 导入。</p>
+      <div class="actions"><a class="btn" href="http://127.0.0.1:8001/#/accounts" target="_blank">账号管理</a><span class="stat" id="panelAccounts2"></span></div>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="rail"><div class="num">3</div><div class="line"></div></div>
+    <div class="card">
+      <h2>余量与有效期监控</h2>
+      <p>账号列表显示图片额度、状态（正常/限流/异常）、恢复时间；概览中心看调用量、成功率、模型分布；实时监控看进行中请求。</p>
+      <p>Token 失效自动剔除，限流账号定时检查自动刷新。</p>
+      <div class="actions">
+        <a class="btn ghost" href="http://127.0.0.1:8001/#/" target="_blank">概览中心</a>
+        <a class="btn ghost" href="http://127.0.0.1:8001/#/monitor" target="_blank">实时监控</a>
+        <a class="btn ghost" href="http://127.0.0.1:8001/#/logs" target="_blank">日志</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="rail"><div class="num">4</div><div class="line"></div></div>
+    <div class="card">
+      <h2>注册新号补池（可选）</h2>
+      <p>注册中心：OpenAI 按数量注册，配好邮箱来源（临时邮箱 / Outlook / iCloud）和注册代理后启动，成功自动入池，与登录导入的账号统一监控。</p>
+      <div class="actions"><a class="btn ghost" href="http://127.0.0.1:8001/#/register" target="_blank">注册账号</a></div>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="rail"><div class="num">5</div><div class="line"></div></div>
+    <div class="card">
+      <h2>对外提供 OpenAI 兼容 API</h2>
+      <p>号池里的账号统一通过 <code>/v1</code> 对外服务，喂给 Codex CLI、Cherry Studio 或你自己的脚本：</p>
+      <pre>curl http://127.0.0.1:8001/v1/chat/completions \
+  -H "Authorization: Bearer chatgpt2api" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-5","messages":[{"role":"user","content":"hello"}]}'</pre>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="rail"><div class="num">6</div></div>
+    <div class="card">
+      <h2>独立生图号池（可选）</h2>
+      <p>3000 端口的 chatgpt2api 是另一套独立号池，支持 access_token / CPA / sub2api 导入，带自己的额度监控和创作台，与主链路互不依赖。</p>
+      <div class="actions"><a class="btn ghost" href="http://127.0.0.1:3000/accounts" target="_blank">生图号池</a></div>
+    </div>
+  </div>
+
+  <div class="footer">所有服务仅监听 127.0.0.1 · 账号凭据不落盘、不打日志</div>
+</div>
+
+<script>
+async function refresh() {
+  try {
+    const resp = await fetch('/api/status');
+    const data = await resp.json();
+    for (const key of ['login', 'panel', 'pool']) {
+      const st = data[key] || {};
+      const dot = document.getElementById('dot-' + key);
+      dot.className = 'dot ' + (st.online ? 'on' : 'off');
+    }
+    const acc = (data.panel && typeof data.panel.accounts === 'number') ? data.panel.accounts : null;
+    const text = acc === null ? '' : `账号 ${acc}`;
+    document.getElementById('panelAccounts').textContent = text;
+    document.getElementById('panelAccounts2').textContent = text ? `当前号池：${text}` : '';
+    document.getElementById('clock').textContent = '更新于 ' + (data.time || '');
+  } catch (e) {
+    document.getElementById('clock').textContent = '状态获取失败';
+  }
+}
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

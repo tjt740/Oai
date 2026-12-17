@@ -6,6 +6,7 @@ import type { usePageRuntime } from '@/composables/usePageRuntime'
 import { usePageQuery } from '@/composables/usePageQuery'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
+import { proxyDisplayUrl } from '@/lib/proxyDisplay'
 
 type AccountProxyMode = 'global' | 'direct' | 'group' | 'custom'
 
@@ -125,7 +126,7 @@ export function useAccountGroupsRuntime(options: AccountGroupsRuntimeOptions) {
       const group = proxyGroups.value.find((item) => item.id === reference.value)
       return `代理组：${group?.name || reference.value || '-'}`
     }
-    return reference.value || '自定义代理'
+    return proxyDisplayUrl(reference.value) || '自定义代理'
   })
 
   function syncAccountGroupProxyControlsFromValue(value: unknown, legacyProxyGroupId = '') {

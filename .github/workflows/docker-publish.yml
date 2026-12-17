@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: gptgrok2api
+  IMAGE_NAME: gpt-accounts
 
 jobs:
   docker:

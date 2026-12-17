@@ -51,7 +51,6 @@ function proxyNodeSignature(node: ProxyNode) {
     node.name,
     boundedSignatureText(node.url, 96),
     node.enabled !== false ? 1 : 0,
-    node.image_concurrency_limit,
     node.last_latency_ms,
     node.fail_count,
     boundedSignatureText(node.last_error),

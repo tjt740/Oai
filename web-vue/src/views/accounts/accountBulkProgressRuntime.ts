@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 
 import type { AccountRefreshProgress } from '@/api/accounts'
 
-export type AccountBulkProgressKind = 'refresh' | 'mutation' | 'checkout'
+export type AccountBulkProgressKind = 'refresh' | 'mutation'
 
 type AccountBulkProgressPatch = Partial<AccountRefreshProgress> & {
   total: number
@@ -25,15 +25,11 @@ export function useAccountBulkProgressRuntime() {
     return Math.min(100, Math.round((Math.max(0, Number(progress?.processed || 0)) / total) * 100))
   })
 
-  const refreshProgressMetricLabel = computed(() => (
-    refreshProgressKind.value === 'refresh' ? '图片总额度' : '处理账号'
-  ))
+  const refreshProgressMetricLabel = computed(() => '处理账号')
 
-  const refreshProgressMetricValue = computed(() => {
-    const progress = refreshProgress.value
-    if (refreshProgressKind.value === 'refresh') return progress?.total_quota ?? '-'
-    return `${progress?.processed || 0} 个`
-  })
+  const refreshProgressMetricValue = computed(() => (
+    `${refreshProgress.value?.processed || 0} 个`
+  ))
 
   const refreshProgressStatusText = computed(() => {
     const progress = refreshProgress.value
@@ -41,7 +37,6 @@ export function useAccountBulkProgressRuntime() {
     if (progress?.done) return bulkStopRequested.value ? '已停止' : '已完成'
     if (bulkStopRequested.value) return '停止中'
     if (refreshProgressKind.value === 'refresh') return '刷新中'
-    if (refreshProgressKind.value === 'checkout') return '提链中'
     return '处理中'
   })
 
@@ -61,7 +56,6 @@ export function useAccountBulkProgressRuntime() {
       processed: 0,
       done: false,
       error: null,
-      total_quota: kind === 'refresh' ? 0 : undefined,
       result: null,
     }
   }

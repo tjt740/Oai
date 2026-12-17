@@ -39,7 +39,6 @@ export interface ProxyNode {
   name: string
   url: string
   enabled: boolean
-  image_concurrency_limit?: number
   last_latency_ms?: number
   fail_count?: number
   last_error?: string
@@ -104,7 +103,15 @@ export function proxyReferenceLabel(value: unknown): string {
   return reference.value
 }
 
+export interface ProxyDefaults {
+  proxy: string
+  fallback_proxy: string
+}
+
 export const proxyApi = {
+  getDefaults: () => apiClient.get<never, ProxyDefaults>('/api/proxy/defaults'),
+  saveDefaults: (values: ProxyDefaults) => apiClient.post<ProxyDefaults, ProxyDefaults>('/api/proxy/defaults', values),
+
   test: (url: string) =>
     apiClient.post<{ url: string }, { result: ProxyTestResult }>('/api/proxy/test', { url }),
 

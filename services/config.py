@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
 import os
 import threading
+from dataclasses import dataclass
 from pathlib import Path
-import time
 
 from services.json_file import read_json_object, write_json_file
 from services.storage.base import StorageBackend
@@ -18,50 +17,9 @@ BACKUP_STATE_FILE = DATA_DIR / "backup_state.json"
 
 DEFAULT_BACKUP_INCLUDE = {
     "config": True,
-    "register": True,
-    "cpa": True,
-    "sub2api": True,
     "logs": True,
-    "dashboard_metrics": True,
-    "image_tasks": True,
     "accounts_snapshot": True,
     "auth_keys_snapshot": True,
-    "images": False,
-}
-
-DEFAULT_IMAGE_STORAGE = {
-    "enabled": False,
-    "mode": "local",
-    "webdav_url": "",
-    "webdav_username": "",
-    "webdav_password": "",
-    "webdav_root_path": "chatgpt2api/images",
-    "public_base_url": "",
-}
-
-DEFAULT_CHAT_COMPLETION_CACHE = {
-    "enabled": True,
-    "ttl_seconds": 60,
-    "max_entries": 256,
-    "dedupe_inflight": True,
-    "stream_cache": True,
-    "normalize_messages": True,
-    "drop_adjacent_duplicates": True,
-    "drop_assistant_history": False,
-}
-
-DEFAULT_IMAGE_ERROR_MESSAGES = {
-    "fallback": "图片生成请求失败，请稍后重试。",
-    "quota": "图片账号额度已用完，请稍后再试或联系管理员。",
-    "no_account": "当前图片账号暂不可用，可能是账号池、并发或上游波动，请稍后重试。",
-    "local_busy": "当前没有可用的图片账号或账号并发已满，请稍后重试。",
-    "unsupported_model": "当前模型不支持图片生成，请检查 model 参数。",
-    "poll_timeout": "图片任务暂未返回结果，可能仍在排队或上游处理较慢，请重试。",
-    "stream_interrupted": "图片生成连接中断，可能是上游服务繁忙或网络波动，请重试。",
-    "connection_failed": "连接上游图片服务失败，可能是网络或代理波动，请重试。",
-    "connection_timeout": "连接上游图片服务超时，请稍后重试。",
-    "token_invalid": "图片生成账号状态异常，请稍后重试。",
-    "text_reply": "上游返回了文本说明，未生成图片。请调整提示词或重试。",
 }
 
 DEFAULT_PROXY_RUNTIME_USER_AGENT = (
@@ -90,14 +48,6 @@ DEFAULT_PROXY_RUNTIME = {
         "warm_up_on_start": False,
     },
 }
-
-DEFAULT_THIRD_PARTY_APPS = {
-    "infinite_canvas": {
-        "enabled": False,
-        "url": "https://canvas.best",
-    },
-}
-
 
 def _normalize_bool(value: object, default: bool = False) -> bool:
     if isinstance(value, str):
@@ -154,63 +104,6 @@ def _normalize_backup_state(value: object) -> dict[str, object]:
         "last_status": str(source.get("last_status") or "idle").strip() or "idle",
         "last_error": str(source.get("last_error") or "").strip() or None,
         "last_object_key": str(source.get("last_object_key") or "").strip() or None,
-    }
-
-
-def _normalize_image_storage_settings(value: object) -> dict[str, object]:
-    source = value if isinstance(value, dict) else {}
-    mode = str(source.get("mode") or "local").strip().lower()
-    if mode not in {"local", "webdav", "both"}:
-        mode = "local"
-    enabled = _normalize_bool(source.get("enabled"), False)
-    if not enabled:
-        mode = "local"
-    root_path = str(source.get("webdav_root_path") or DEFAULT_IMAGE_STORAGE["webdav_root_path"]).strip().strip("/")
-    return {
-        "enabled": enabled,
-        "mode": mode,
-        "webdav_url": str(source.get("webdav_url") or "").strip().rstrip("/"),
-        "webdav_username": str(source.get("webdav_username") or "").strip(),
-        "webdav_password": str(source.get("webdav_password") or "").strip(),
-        "webdav_root_path": root_path or str(DEFAULT_IMAGE_STORAGE["webdav_root_path"]),
-        "public_base_url": str(source.get("public_base_url") or "").strip().rstrip("/"),
-    }
-
-
-def _normalize_chat_completion_cache_settings(value: object) -> dict[str, object]:
-    source = value if isinstance(value, dict) else {}
-    return {
-        "enabled": _normalize_bool(source.get("enabled"), DEFAULT_CHAT_COMPLETION_CACHE["enabled"]),
-        "ttl_seconds": _normalize_positive_int(
-            source.get("ttl_seconds"),
-            int(DEFAULT_CHAT_COMPLETION_CACHE["ttl_seconds"]),
-            0,
-        ),
-        "max_entries": _normalize_positive_int(
-            source.get("max_entries"),
-            int(DEFAULT_CHAT_COMPLETION_CACHE["max_entries"]),
-            1,
-        ),
-        "dedupe_inflight": _normalize_bool(
-            source.get("dedupe_inflight"),
-            bool(DEFAULT_CHAT_COMPLETION_CACHE["dedupe_inflight"]),
-        ),
-        "stream_cache": _normalize_bool(
-            source.get("stream_cache"),
-            bool(DEFAULT_CHAT_COMPLETION_CACHE["stream_cache"]),
-        ),
-        "normalize_messages": _normalize_bool(
-            source.get("normalize_messages"),
-            bool(DEFAULT_CHAT_COMPLETION_CACHE["normalize_messages"]),
-        ),
-        "drop_adjacent_duplicates": _normalize_bool(
-            source.get("drop_adjacent_duplicates"),
-            bool(DEFAULT_CHAT_COMPLETION_CACHE["drop_adjacent_duplicates"]),
-        ),
-        "drop_assistant_history": _normalize_bool(
-            source.get("drop_assistant_history"),
-            bool(DEFAULT_CHAT_COMPLETION_CACHE["drop_assistant_history"]),
-        ),
     }
 
 
@@ -292,28 +185,10 @@ def _normalize_proxy_runtime_settings(value: object) -> dict[str, object]:
     }
 
 
-def _normalize_third_party_apps_settings(value: object) -> dict[str, object]:
-    source = value if isinstance(value, dict) else {}
-    canvas_source = source.get("infinite_canvas") if isinstance(source.get("infinite_canvas"), dict) else {}
-    return {
-        "infinite_canvas": {
-            "enabled": _normalize_bool(canvas_source.get("enabled"), False),
-            "url": str(canvas_source.get("url") or DEFAULT_THIRD_PARTY_APPS["infinite_canvas"]["url"]).strip(),
-        },
-    }
-
-
 def _legacy_basic_from_settings(value: object, settings: dict[str, object]) -> dict[str, object]:
     source = dict(value) if isinstance(value, dict) else {}
     source["proxy"] = str(settings.get("proxy") or "").strip()
     source["base_url"] = str(settings.get("base_url") or "").strip().rstrip("/")
-    try:
-        source["image_expire_hours"] = max(
-            1,
-            int(settings.get("image_retention_days", source.get("image_expire_hours", 30)) or 30),
-        )
-    except (TypeError, ValueError):
-        source["image_expire_hours"] = 30
     return source
 
 
@@ -326,23 +201,13 @@ def _promote_legacy_basic_settings(data: dict[str, object]) -> dict[str, object]
         next_data["proxy"] = str(basic.get("proxy") or "").strip()
     if "base_url" not in next_data and "base_url" in basic:
         next_data["base_url"] = str(basic.get("base_url") or "").strip().rstrip("/")
-    if "image_retention_days" not in next_data and "image_expire_hours" in basic:
-        next_data["image_retention_days"] = basic.get("image_expire_hours")
     return next_data
-
-
-def _validate_image_storage_settings(settings: dict[str, object]) -> None:
-    if not _normalize_bool(settings.get("enabled"), False):
-        return
-    if not str(settings.get("webdav_url") or "").strip():
-        raise ValueError("启用 WebDAV 图片存储后必须填写 WebDAV URL")
-    if not str(settings.get("webdav_password") or "").strip():
-        raise ValueError("启用 WebDAV 图片存储后必须填写 WebDAV 密码")
 
 
 @dataclass(frozen=True)
 class LoadedSettings:
     auth_key: str
+    admin_username: str
     refresh_account_interval_minute: int
 
 
@@ -371,6 +236,7 @@ def _load_settings() -> LoadedSettings:
 
     return LoadedSettings(
         auth_key=auth_key,
+        admin_username=str(os.getenv("OAI_ADMIN_USERNAME") or raw_config.get("admin-username") or "admin").strip(),
         refresh_account_interval_minute=refresh_interval,
     )
 
@@ -418,6 +284,10 @@ class ConfigStore:
         return _normalize_auth_key(os.getenv("CHATGPT2API_AUTH_KEY") or self.data.get("auth-key"))
 
     @property
+    def admin_username(self) -> str:
+        return str(os.getenv("OAI_ADMIN_USERNAME") or self.data.get("admin-username") or "admin").strip()
+
+    @property
     def accounts_file(self) -> Path:
         return DATA_DIR / "accounts.json"
 
@@ -429,112 +299,11 @@ class ConfigStore:
             return 5
 
     @property
-    def image_retention_days(self) -> int:
-        try:
-            return max(1, int(self.data.get("image_retention_days", 30)))
-        except (TypeError, ValueError):
-            return 30
-
-    @property
     def log_retention_days(self) -> int:
         try:
             return max(1, int(self.data.get("log_retention_days", 30)))
         except (TypeError, ValueError):
             return 30
-
-    @property
-    def image_poll_timeout_secs(self) -> int:
-        self.reload_if_changed()
-        try:
-            return max(1, int(self.data.get("image_poll_timeout_secs", 120)))
-        except (TypeError, ValueError):
-            return 120
-
-    @property
-    def image_stream_timeout_secs(self) -> int:
-        self.reload_if_changed()
-        try:
-            return max(1, int(self.data.get("image_stream_timeout_secs", 300)))
-        except (TypeError, ValueError):
-            return 300
-
-    @property
-    def image_poll_interval_secs(self) -> float:
-        try:
-            return max(0.5, float(self.data.get("image_poll_interval_secs", 10.0)))
-        except (TypeError, ValueError):
-            return 10.0
-
-    @property
-    def image_poll_initial_wait_secs(self) -> float:
-        """Image generation upstream takes ~30s; polling immediately wastes requests
-        and trips a transient 429. Default 10s gives the conversation document time
-        to commit before the first poll."""
-        try:
-            return max(0.0, float(self.data.get("image_poll_initial_wait_secs", 10.0)))
-        except (TypeError, ValueError):
-            return 10.0
-
-    @property
-    def image_account_concurrency(self) -> int:
-        try:
-            return max(1, int(self.data.get("image_account_concurrency", 3)))
-        except (TypeError, ValueError):
-            return 3
-
-    @property
-    def image_parallel_generation(self) -> bool:
-        value = self.data.get("image_parallel_generation", True)
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true", "yes", "on"}
-        return bool(value)
-
-    @property
-    def image_remove_conversation_after_result(self) -> bool:
-        self.reload_if_changed()
-        return _normalize_bool(self.data.get("image_remove_conversation_after_result"), False)
-
-    @property
-    def image_error_friendly_enabled(self) -> bool:
-        self.reload_if_changed()
-        value = self.data.get("image_error_friendly_enabled", False)
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true", "yes", "on"}
-        return bool(value)
-
-    def get_image_error_messages(self) -> dict[str, str]:
-        self.reload_if_changed()
-        value = self.data.get("image_error_messages")
-        source = value if isinstance(value, dict) else {}
-        messages: dict[str, str] = {}
-        for key, default in DEFAULT_IMAGE_ERROR_MESSAGES.items():
-            custom = str(source.get(key) or "").strip()
-            messages[key] = custom or default
-        return messages
-
-    @property
-    def image_settle_enabled(self) -> bool:
-        """图片二次确认机制：找到 file_ids 后等待一段时间再次确认。"""
-        value = self.data.get("image_settle_enabled", True)
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true", "yes", "on"}
-        return bool(value)
-
-    @property
-    def image_check_before_hit_enabled(self) -> bool:
-        """先check再hit：通过轮询确认 file_ids 存在后再返回，而非仅依赖 SSE 事件。"""
-        value = self.data.get("image_check_before_hit_enabled", True)
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true", "yes", "on"}
-        return bool(value)
-
-    @property
-    def image_settle_secs(self) -> float:
-        """二次确认等待时间（秒）。"""
-        try:
-            return max(0.5, float(self.data.get("image_settle_secs", 5.0)))
-        except (TypeError, ValueError):
-            return 5.0
 
     @property
     def auto_remove_invalid_accounts(self) -> bool:
@@ -559,46 +328,6 @@ class ConfigStore:
         return [level for item in levels if (level := str(item or "").strip().lower()) in allowed]
 
     @property
-    def sensitive_words(self) -> list[str]:
-        words = self.data.get("sensitive_words")
-        return [word for item in words if (word := str(item or "").strip())] if isinstance(words, list) else []
-
-    @property
-    def ai_review(self) -> dict[str, object]:
-        value = self.data.get("ai_review")
-        return value if isinstance(value, dict) else {}
-
-    @property
-    def global_system_prompt(self) -> str:
-        return str(self.data.get("global_system_prompt") or "").strip()
-
-    @property
-    def images_dir(self) -> Path:
-        path = DATA_DIR / "images"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    @property
-    def image_thumbnails_dir(self) -> Path:
-        path = DATA_DIR / "image_thumbnails"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    def cleanup_old_images(self) -> int:
-        cutoff = time.time() - self.image_retention_days * 86400
-        removed = 0
-        for path in self.images_dir.rglob("*"):
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                path.unlink()
-                removed += 1
-        for path in sorted((p for p in self.images_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-            try:
-                path.rmdir()
-            except OSError:
-                pass
-        return removed
-
-    @property
     def base_url(self) -> str:
         return str(
             os.getenv("CHATGPT2API_BASE_URL")
@@ -617,33 +346,18 @@ class ConfigStore:
     def get(self) -> dict[str, object]:
         with self._lock:
             self.reload_if_changed()
-            data = dict(self.data)
+            public_keys = (
+                "proxy", "base_url", "proxy_groups", "proxy_profiles", "account_groups",
+            )
+            data = {key: self.data[key] for key in public_keys if key in self.data}
             data["refresh_account_interval_minute"] = self.refresh_account_interval_minute
-            data["image_retention_days"] = self.image_retention_days
             data["log_retention_days"] = self.log_retention_days
-            data["image_poll_timeout_secs"] = self.image_poll_timeout_secs
-            data["image_stream_timeout_secs"] = self.image_stream_timeout_secs
-            data["image_poll_interval_secs"] = self.image_poll_interval_secs
-            data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
-            data["image_account_concurrency"] = self.image_account_concurrency
-            data["image_parallel_generation"] = self.image_parallel_generation
-            data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
-            data["image_error_friendly_enabled"] = self.image_error_friendly_enabled
-            data["image_error_messages"] = self.get_image_error_messages()
             data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts
             data["auto_remove_rate_limited_accounts"] = self.auto_remove_rate_limited_accounts
             data["log_levels"] = self.log_levels
-            data["sensitive_words"] = self.sensitive_words
-            data["ai_review"] = self.ai_review
-            data["global_system_prompt"] = self.global_system_prompt
             data["backup"] = self.get_backup_settings()
-            data["image_storage"] = self.get_image_storage_settings()
-            data["chat_completion_cache"] = self.get_chat_completion_cache_settings()
             data["proxy_runtime"] = self.get_public_proxy_runtime_settings()
             data["fallback_proxy"] = self.get_proxy_fallback_settings()
-            data["third_party_apps"] = self.get_third_party_apps_settings()
-            data["basic"] = _legacy_basic_from_settings(data.get("basic"), data)
-            data.pop("auth-key", None)
             return data
 
     def get_proxy_settings(self) -> str:
@@ -667,9 +381,6 @@ class ConfigStore:
             clearance["has_cf_clearance"] = bool(cf_clearance)
         return runtime
 
-    def get_third_party_apps_settings(self) -> dict[str, object]:
-        return _normalize_third_party_apps_settings(self.data.get("third_party_apps"))
-
     def update(self, data: dict[str, object]) -> dict[str, object]:
         with self._lock:
             self.reload_if_changed()
@@ -678,15 +389,6 @@ class ConfigStore:
             next_data = _promote_legacy_basic_settings(next_data)
             if "backup" in next_data:
                 next_data["backup"] = _normalize_backup_settings(next_data.get("backup"))
-            if "image_storage" in next_data:
-                next_data["image_storage"] = _normalize_image_storage_settings(next_data.get("image_storage"))
-                _validate_image_storage_settings(next_data["image_storage"])
-            if "chat_completion_cache" in next_data:
-                next_data["chat_completion_cache"] = _normalize_chat_completion_cache_settings(
-                    next_data.get("chat_completion_cache")
-                )
-            if "third_party_apps" in next_data:
-                next_data["third_party_apps"] = _normalize_third_party_apps_settings(next_data.get("third_party_apps"))
             if "proxy_runtime" in next_data:
                 incoming_runtime = next_data.get("proxy_runtime")
                 if isinstance(incoming_runtime, dict):
@@ -704,12 +406,6 @@ class ConfigStore:
 
     def get_backup_settings(self) -> dict[str, object]:
         return _normalize_backup_settings(self.data.get("backup"))
-
-    def get_image_storage_settings(self) -> dict[str, object]:
-        return _normalize_image_storage_settings(self.data.get("image_storage"))
-
-    def get_chat_completion_cache_settings(self) -> dict[str, object]:
-        return _normalize_chat_completion_cache_settings(self.data.get("chat_completion_cache"))
 
     def get_storage_backend(self) -> StorageBackend:
         """获取存储后端实例（单例）"""

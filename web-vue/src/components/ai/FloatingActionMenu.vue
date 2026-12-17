@@ -196,7 +196,7 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   align?: 'left' | 'right'
   placement?: FloatingMenuPlacement
-  size?: UiSize
+  size?: UiSize | 'xs'
   triggerVariant?: FloatingMenuTriggerVariant
   triggerClass?: string
   menuClass?: string

@@ -8,7 +8,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -153,86 +152,6 @@ def _mask_url(value: str) -> str:
     return re.sub(r"(https?://)([^\s/@:]+):([^\s/@]+)@", r"\1[REDACTED]@", value or "", flags=re.I)
 
 
-def _remove_toml_section(content: str, section: str) -> str:
-    pattern = rf"(?ms)^\[{re.escape(section)}\][ \t]*\n.*?(?=^\[|\Z)"
-    return re.sub(pattern, "", content).strip()
-
-
-def _grok_proxy_toml(runtime: dict[str, Any]) -> str:
-    enabled = _bool_value(runtime.get("enabled"), False)
-    proxy_url = str(runtime.get("proxy_url") or "").strip()
-    resource_proxy_url = str(runtime.get("resource_proxy_url") or "").strip() or proxy_url
-    egress_mode = str(runtime.get("egress_mode") or "direct").strip().lower()
-    if not enabled or egress_mode not in {"direct", "single_proxy"}:
-        egress_mode = "direct" if not enabled else "single_proxy"
-
-    clearance = runtime.get("clearance") if isinstance(runtime.get("clearance"), dict) else {}
-    clearance_enabled = enabled and _bool_value(clearance.get("enabled"), False)
-    clearance_mode = str(clearance.get("mode") or "none").strip().lower()
-    if not clearance_enabled or clearance_mode not in {"none", "manual", "flaresolverr"}:
-        clearance_mode = "none"
-
-    quote_string = lambda value: json.dumps(str(value or ""), ensure_ascii=False)
-    return "\n".join(
-        [
-            "[proxy.egress]",
-            f"mode = {quote_string(egress_mode)}",
-            f"proxy_url = {quote_string(proxy_url)}",
-            f"resource_proxy_url = {quote_string(resource_proxy_url)}",
-            "proxy_pool = []",
-            "resource_proxy_pool = []",
-            f"skip_ssl_verify = {'true' if _bool_value(runtime.get('skip_ssl_verify'), False) else 'false'}",
-            "",
-            "[proxy.clearance]",
-            f"mode = {quote_string(clearance_mode)}",
-            "cf_cookies = \"\"",
-            "cf_clearance = \"\"",
-            f"user_agent = {quote_string(clearance.get('user_agent') or DEFAULT_USER_AGENT)}",
-            f"browser = {quote_string(clearance.get('browser') or 'chrome')}",
-            f"flaresolverr_url = {quote_string(clearance.get('flaresolverr_url'))}",
-            f"timeout_sec = {max(1, int(clearance.get('timeout_sec') or 60))}",
-            f"refresh_interval = {max(60, int(clearance.get('refresh_interval') or 3600))}",
-            "",
-        ]
-    )
-
-
-def _sync_grok_proxy_config(config_path: Path, runtime: dict[str, Any]) -> None:
-    content = ""
-    parsed: dict[str, Any] = {}
-    if config_path.exists():
-        content = config_path.read_text(encoding="utf-8")
-        try:
-            loaded = tomllib.loads(content)
-            parsed = loaded if isinstance(loaded, dict) else {}
-        except tomllib.TOMLDecodeError as exc:
-            print(f"Invalid TOML in {config_path}: {exc}", file=sys.stderr)
-            raise SystemExit(1) from exc
-
-    proxy = parsed.get("proxy") if isinstance(parsed.get("proxy"), dict) else {}
-    egress = proxy.get("egress") if isinstance(proxy.get("egress"), dict) else {}
-    current_mode = str(egress.get("mode") or "direct").strip().lower()
-    current_url = str(egress.get("proxy_url") or "").strip()
-    force = _env_bool("CHATGPT2API_GROK_PROXY_RUNTIME_FORCE", False) or _env_bool(
-        "CHATGPT2API_PROXY_RUNTIME_FORCE", False
-    )
-    default_or_warp = (current_mode == "direct" and not current_url) or current_url == "http://privoxy:8118"
-    if content and not force and not default_or_warp:
-        print(f"Embedded Grok proxy already configured in {config_path}")
-        return
-
-    retained = _remove_toml_section(content, "proxy.egress")
-    retained = _remove_toml_section(retained, "proxy.clearance")
-    payload = f"{retained}\n\n{_grok_proxy_toml(runtime)}" if retained else _grok_proxy_toml(runtime)
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(payload.rstrip() + "\n", encoding="utf-8")
-    print(
-        "Embedded Grok proxy summary: "
-        f"config={config_path}, "
-        f"proxy_url={_mask_url(str(runtime.get('proxy_url') or ''))}"
-    )
-
-
 def main() -> int:
     config_path = Path(os.getenv("CHATGPT2API_CONFIG_FILE", "/app/config.json"))
     if not config_path.exists():
@@ -283,11 +202,6 @@ def main() -> int:
             tmp_path.unlink(missing_ok=True)
 
     runtime = data.get("proxy_runtime") if isinstance(data.get("proxy_runtime"), dict) else {}
-    _sync_grok_proxy_config(
-        Path(os.getenv("GROK_CONFIG_FILE", "/app/data/grok_runtime/config.toml")),
-        runtime,
-    )
-
     clearance = runtime.get("clearance") if isinstance(runtime.get("clearance"), dict) else {}
     print(
         "Proxy runtime summary: "

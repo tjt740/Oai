@@ -1,7 +1,8 @@
 <template>
   <Teleport to="body">
     <div
-      v-if="open"
+      v-if="open || keepMounted"
+      v-show="open"
       class="modal-shell"
       :class="[`modal-shell--align-${align}`, `modal-shell--placement-${placement}`]"
       :style="{ zIndex }"
@@ -25,6 +26,7 @@
 <script setup lang="ts">
 const props = withDefaults(defineProps<{
   open: boolean
+  keepMounted?: boolean
   maxWidth?: string
   zIndex?: number
   closeOnBackdrop?: boolean

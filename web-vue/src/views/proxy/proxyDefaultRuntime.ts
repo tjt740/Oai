@@ -1,20 +1,18 @@
 import { computed, ref, type Ref } from 'vue'
 
-import { prepareSettingsForEdit, settingsApi } from '@/api/settings'
 import {
   parseProxyReference,
   proxyApi,
   serializeProxyReference,
   type ProxyGroup,
+  type ProxyDefaults,
   type ProxyTestResult,
 } from '@/api/proxy'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { usePageQuery } from '@/composables/usePageQuery'
 import type { usePageRuntime } from '@/composables/usePageRuntime'
-import { useSettingsStore } from '@/stores/settings'
 import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/lib/errorMessage'
-import type { Settings } from '@/types/api'
 import {
   normalizeDefaultProxyForCompare,
   proxyGroupOptions as buildProxyGroupOptions,
@@ -39,16 +37,15 @@ function firstSelectValue(value: string | string[]) {
   return Array.isArray(value) ? value[0] : value
 }
 
-function defaultProxyFromSettings(settings: Settings) {
-  return String(settings.basic?.proxy || settings.proxy || '').trim()
+function defaultProxyFromSettings(settings: ProxyDefaults) {
+  return String(settings.proxy || '').trim()
 }
 
-function fallbackProxyFromSettings(settings: Settings) {
+function fallbackProxyFromSettings(settings: ProxyDefaults) {
   return String(settings.fallback_proxy || '').trim()
 }
 
 export function useProxyDefaultRuntime(options: ProxyDefaultRuntimeOptions) {
-  const settingsStore = useSettingsStore()
   const toast = useToast()
   const confirmDialog = useConfirmDialog()
   const loading = ref(false)
@@ -59,7 +56,7 @@ export function useProxyDefaultRuntime(options: ProxyDefaultRuntimeOptions) {
   const fallbackProxyMode = ref<FallbackProxyMode>('off')
   const selectedFallbackProxyGroupId = ref('')
   const fallbackCustomProxyInput = ref('')
-  const currentSettings = ref<Settings | null>(null)
+  const currentSettings = ref<ProxyDefaults | null>(null)
   const defaultTestResult = ref<ProxyTestResult | null>(null)
 
   const proxyDataQuery = usePageQuery({
@@ -174,13 +171,12 @@ export function useProxyDefaultRuntime(options: ProxyDefaultRuntimeOptions) {
   async function loadData() {
     await proxyDataQuery.run(
       () => Promise.all([
-        settingsApi.get(),
+        proxyApi.getDefaults(),
         proxyApi.listGroups(),
       ]),
       {
         apply: ([settings, groupResponse]) => {
-          currentSettings.value = prepareSettingsForEdit(settings)
-          settingsStore.$patch({ settings })
+          currentSettings.value = settings
           options.updateGroups(groupResponse.groups || [])
           syncDefaultProxyControlsFromValue(defaultProxyFromSettings(settings))
           syncFallbackProxyControlsFromValue(fallbackProxyFromSettings(settings))
@@ -215,7 +211,7 @@ export function useProxyDefaultRuntime(options: ProxyDefaultRuntimeOptions) {
     }
     const confirmed = await confirmDialog.ask({
       title: '确认保存出口配置',
-      message: '即将保存默认出口和备用出口配置。备用出口只在图片请求早期连接失败时重试一次，是否继续？',
+      message: '即将保存默认出口和备用出口配置。备用出口只在请求早期连接失败时重试一次，是否继续？',
       confirmText: '保存',
       cancelText: '取消',
     })
@@ -223,14 +219,10 @@ export function useProxyDefaultRuntime(options: ProxyDefaultRuntimeOptions) {
 
     savingDefaultProxy.value = true
     try {
-      const next = prepareSettingsForEdit(currentSettings.value)
-      next.proxy = defaultProxyValue()
-      next.fallback_proxy = fallbackProxyValue()
-      const response = await settingsStore.updateSettingsPatch({
-        proxy: next.proxy,
-        fallback_proxy: next.fallback_proxy,
+      currentSettings.value = await proxyApi.saveDefaults({
+        proxy: defaultProxyValue(),
+        fallback_proxy: fallbackProxyValue(),
       })
-      currentSettings.value = prepareSettingsForEdit(response.config || next)
       syncDefaultProxyControlsFromValue(defaultProxyFromSettings(currentSettings.value))
       syncFallbackProxyControlsFromValue(fallbackProxyFromSettings(currentSettings.value))
       toast.success('出口配置已保存')

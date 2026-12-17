@@ -3,6 +3,7 @@
 .env
 .env.*
 config.json
+config.json.bak
 data
 .idea
 .venv

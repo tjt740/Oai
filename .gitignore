@@ -13,6 +13,7 @@ node_modules/
 .idea
 data
 config.json
+config.json.bak
 config.local*.json
 edit
 
@@ -38,23 +39,18 @@ git_cache/
 /logs/
 *.log
 /runtime/
-services/checkout_protocol/proxy_state.json
-services/checkout_protocol/dumps/
 loginwithpassword_*/
 logwithemailverifycode_*/
 test_batch_output/
+
+# 本地编译的登录核心（Docker 构建时会重新生成）
+/bin/
 
 # 本地实验/生成物
 skills/
 standalone/
 test/
 tests/
-docs/*.md
-!docs/BEGINNER_LOCAL_SETUP.md
-!docs/BEGINNER_UBUNTU_SETUP.md
-!docs/AUTO_UPLOAD_SUB2API_CPA.md
-!docs/TROUBLESHOOTING_LOG_EXAMPLES.md
 scripts/test_*.py
 scripts/probe_*.py
-scripts/pix_browser_capture.py
 /web/

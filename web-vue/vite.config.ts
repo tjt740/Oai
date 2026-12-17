@@ -6,6 +6,7 @@ const proxyTarget = process.env.VITE_DEV_API_TARGET || 'http://localhost:8000'
 
 // https://vite.dev/config/
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [vue()],
   resolve: {
     alias: {
@@ -31,23 +32,7 @@ export default defineConfig({
         target: proxyTarget,
         changeOrigin: true,
       },
-      '/meta': {
-        target: proxyTarget,
-        changeOrigin: true,
-      },
       '/health': {
-        target: proxyTarget,
-        changeOrigin: true,
-      },
-      '/images': {
-        target: proxyTarget,
-        changeOrigin: true,
-      },
-      '/image-thumbnails': {
-        target: proxyTarget,
-        changeOrigin: true,
-      },
-      '/v1': {
         target: proxyTarget,
         changeOrigin: true,
       },

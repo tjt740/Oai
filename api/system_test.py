@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,27 +7,44 @@ from fastapi.testclient import TestClient
 from api import system
 
 
-class SystemVersionRoutesTest(unittest.TestCase):
+class SystemAdminLoginTest(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
         app.include_router(system.create_router("1.0.3"))
         self.client = TestClient(app)
 
-    def test_update_meta_uses_github_update_service_and_forwards_force(self):
-        payload = {
-            "current_version": "1.0.3",
-            "latest_version": "1.0.3",
-            "status": "ok",
-            "changelog": "# Changelog",
-        }
-        update_info = AsyncMock(return_value=payload)
+    def test_admin_login_requires_matching_username_and_password(self):
+        config = type("LoginConfig", (), {
+            "admin_username": "fantuantuan",
+            "auth_key": "fantuantuan123",
+        })()
+        with (
+            patch.object(system, "require_identity", return_value={
+                "id": "admin", "name": "fantuantuan", "role": "admin",
+            }),
+            patch.object(system, "config", config),
+        ):
+            wrong_password = self.client.post(
+                "/auth/login",
+                json={"username": "fantuantuan", "password": "old-password"},
+                headers={"Authorization": "Bearer old-password"},
+            )
+            wrong_username = self.client.post(
+                "/auth/login",
+                json={"username": "other", "password": "fantuantuan123"},
+                headers={"Authorization": "Bearer fantuantuan123"},
+            )
+            success = self.client.post(
+                "/auth/login",
+                json={"username": "fantuantuan", "password": "fantuantuan123"},
+                headers={"Authorization": "Bearer fantuantuan123"},
+            )
 
-        with patch.object(system, "get_latest_release_info", new=update_info):
-            response = self.client.get("/meta/update?force=true")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), payload)
-        update_info.assert_awaited_once_with(force=True)
+        self.assertEqual(wrong_password.status_code, 401)
+        self.assertEqual(wrong_username.status_code, 401)
+        self.assertEqual(success.status_code, 200)
+        self.assertTrue(success.json()["authenticated"])
+        self.assertEqual(success.json()["name"], "fantuantuan")
 
 
 if __name__ == "__main__":

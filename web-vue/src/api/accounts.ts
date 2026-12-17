@@ -1,13 +1,58 @@
 ﻿import apiClient from './client'
 import type { ProxyGroup } from './proxy'
 
-export type AccountLane = 'fast' | 'thinking' | 'pro'
 export type AccountBackendStatus = '正常' | '限流' | '异常' | '禁用'
 export type AccountStatusCategory = 'normal' | 'limited' | 'abnormal' | 'disabled'
-export type CheckoutLinkStatus = 'ready' | 'failed' | 'pending' | 'processing' | ''
+
+export interface OpenAIAPIKeySummary {
+  has_platform_credentials: boolean
+  platform_connected_at?: string
+  platform_error?: string
+  has_key: boolean
+  masked_key?: string
+  api_key?: string
+  key_name?: string
+  created_at?: string
+  key_expires_at?: string
+  key_never_expires?: boolean
+  auto_extract: boolean
+  balance?: number | null
+  total_granted?: number | null
+  total_used?: number | null
+  currency?: string
+  credit_expires_at?: string
+  organization_id?: string
+  project_id?: string
+  status?: string
+  last_error?: string
+  last_checked_at?: string
+}
+
+export interface OpenAIHeadlessLoginCredentials {
+  password: string
+  totp_secret: string
+  otp_url: string
+  proxy: string
+}
+
+export interface RechargeTransaction {
+  paid_at: string
+  product: string
+  plan: string
+  amount_text: string
+  status: string
+}
+
+export interface RechargeInfo {
+  latest_subscription: RechargeTransaction | null
+  latest_credit: RechargeTransaction | null
+  checked_at: string
+}
 
 export interface Account {
   id: string
+  openai_api_key?: OpenAIAPIKeySummary
+  recharge_info?: RechargeInfo
   access_token?: string
   backend_status?: string
   status_category?: AccountStatusCategory
@@ -16,173 +61,39 @@ export interface Account {
   user_id?: string
   type?: string
   source_type?: string
-  agent_identity_status?: string
-  agent_runtime_id?: string
-  survival_status?: string
-  survival_alive?: boolean | null
-  survival_last_checked_at?: string
-  survival_last_confirmed_at?: string
-  survival_observed_seconds?: number
-  survival_plan_type?: string
   proxy?: string
+  login_ip?: string
+  login_socks5?: string
+  login_ip_source?: string
+  login_network_at?: string
   group_id?: string
-  checkout_link_status?: CheckoutLinkStatus
-  // After final-link extraction, `checkout_url` is kept as a compatibility
-  // alias. Keep the intermediate ChatGPT/hosted URLs separate so callers
-  // never mistake a checkout bootstrap URL for a payment link.
-  checkout_final_url?: string
-  checkout_final_kind?: string
-  checkout_url?: string
-  checkout_hosted_url?: string
-  checkout_chatgpt_url?: string
-  checkout_session_id?: string
-  checkout_processor_entity?: string
-  checkout_channel?: string
-  checkout_country?: string
-  checkout_currency?: string
-  checkout_ui_mode?: 'hosted' | 'custom' | string
-  checkout_provider?: string
-  checkout_kind?: string
-  checkout_payment_method?: string
-  checkout_amount_minor?: number
-  checkout_is_free_trial?: boolean
-  checkout_hosted_instructions_url?: string
-  checkout_qr_image_url_png?: string
-  checkout_qr_image_url_svg?: string
-  checkout_qr_code_data?: string
-  checkout_qr_expires_at?: string | number
-  checkout_qr_expires_at_unix?: number
-  checkout_qr_ttl_seconds?: number
-  checkout_plan?: string
-  checkout_session_status?: string
-  checkout_payment_status?: string
-  checkout_promo_campaign?: string
-  checkout_promo_fallback_used?: boolean
-  checkout_created_at?: string
-  checkout_last_attempt_at?: string
-  checkout_attempt_count?: number
-  checkout_last_error?: string
-  checkout_last_error_at?: string
-  checkout_upstream_status?: number
-  quota?: number
-  image_quota_unknown?: boolean
   name: string
   status?: 'ready' | 'incomplete' | 'disabled' | 'invalid' | 'auto_disabled' | 'cooling' | 'backoff'
   status_reason?: string
   status_reason_code?:
     | 'disabled'
-    | 'snlm0e_refresh_failed'
     | 'account_invalid'
-    | 'pro_cooldown'
-    | 'video_cooldown'
-    | 'lane_backoff'
-    | 'lane_degraded'
-    | 'image_generation_unavailable'
-    | 'image_degraded_to_fast'
-    | 'parse_failure'
-    | 'text_pending'
-    | 'upstream_error'
-    | 'image_quota_exhausted'
     | ''
   cookie: string
-  snlm0e: string
-  push_id: string
-  push_id_set?: boolean
   enabled: boolean
   auto_disabled?: boolean
   auto_disabled_reason?: string
   auto_disabled_at?: number
   health_fail_streak?: number
   last_health_check_at?: number
-  lanes: AccountLane[]
-  model_ids: Record<AccountLane, string>
   failure_count: number
   success_count: number
   last_error: string
   last_error_kind?:
     | 'quota_exhausted'
-    | 'media_pending'
-    | 'media_generation_unavailable'
-    | 'media_degraded'
-    | 'lane_degraded'
     | 'parse_failure'
-    | 'text_pending'
     | 'upstream_error'
     | 'auth_invalid'
     | ''
-  pro_cooldown_until?: number
-  pro_cooldown_seconds?: number
-  pro_cooldown_local?: string
-  pro_cooldown_reason?: string
-  video_cooldown_until?: number
-  video_cooldown_seconds?: number
-  video_cooldown_local?: string
-  video_cooldown_reason?: string
-  snlm0e_refreshed_at?: number
-  snlm0e_refresh_fail_count?: number
-  snlm0e_last_refresh_error?: string
-  snlm0e_next_refresh_after?: number
-  daily_usage?: {
-    fast: number
-    thinking: number
-    pro: number
-    image: number
-    music: number
-    video: number
-  }
-  quota_limits?: {
-    enabled: boolean
-    fast: number
-    thinking: number
-    pro: number
-    image: number
-    music: number
-    video: number
-  }
-  quota_summary?: {
-    enabled: boolean
-    period: string
-    reset_in_seconds: number
-    conversation: { used: number; limit: number; remaining: number; limited: boolean }
-    pro: { used: number; limit: number; remaining: number; limited: boolean }
-    image: { used: number; limit: number; remaining: number; limited: boolean }
-    music: { used: number; limit: number; remaining: number; limited: boolean }
-    video: { used: number; limit: number; remaining: number; limited: boolean }
-  }
-  lane_backoff_until?: Partial<Record<AccountLane, number>>
-  lane_backoff_reason?: Partial<Record<AccountLane, string>>
-  lane_backoff_kind?: Partial<Record<AccountLane, string>>
-  lane_backoff_summary?: {
-    active: boolean
-    lanes: AccountLane[]
-    max_wait_seconds: number
-    summary: string
-    items: Array<{
-      lane: AccountLane
-      wait_seconds: number
-      until: number
-      until_local: string
-      reason: string
-      kind: string
-      label: string
-    }>
-  }
   last_used_at: number
   created_at: number
-  restore_at?: number
   updated_at: number
   is_demo?: boolean
-}
-
-export interface ReverseMonitorLane {
-  total: number
-  enabled: number
-  available: number
-}
-
-export interface ReverseMonitor {
-  total_accounts: number
-  lanes: Record<AccountLane, ReverseMonitorLane>
 }
 
 export interface AccountsResponse {
@@ -198,11 +109,6 @@ export interface AccountsBulkResponse {
   success_count: number
   errors: string[]
 }
-
-export type ReverseLane = AccountLane
-export type ReverseAccount = Account
-export type ReverseAccountsResponse = AccountsResponse
-export type ReverseAccountsBulkResponse = AccountsBulkResponse
 
 export interface AccountGroup {
   id: string
@@ -224,7 +130,6 @@ export interface AccountRefreshProgress {
   done: boolean
   error?: string | null
   status_counts?: Record<string, number>
-  total_quota?: number
   result?: {
     refreshed?: number
     errors?: Array<{ token?: string; error?: string } | string>
@@ -255,6 +160,14 @@ type BackendAccountMutationResponse = {
   groups?: AccountGroup[]
 }
 
+type OpenAIAPIKeyMutationResponse = {
+  item?: OpenAIAPIKeySummary
+  account?: BackendAccount
+  created?: boolean
+  api_key?: string
+  warning?: string
+}
+
 type AccountImportPayload = Record<string, unknown>
 type AccountImportOptions = {
   refresh?: boolean
@@ -266,8 +179,6 @@ type AccountImportCleanupResponse = {
   removed?: number
 }
 
-const DEFAULT_LANES: AccountLane[] = ['fast', 'thinking', 'pro']
-const EMPTY_MODEL_IDS: Record<AccountLane, string> = { fast: '', thinking: '', pro: '' }
 export const ACCOUNT_BACKEND_STATUS_VALUES = ['正常', '限流', '异常', '禁用'] as const
 const ACCOUNT_STATUS_CATEGORY_VALUES = ['normal', 'limited', 'abnormal', 'disabled'] as const
 const STATUS_NORMAL: AccountBackendStatus = '正常'
@@ -331,8 +242,6 @@ function backendStatusToFrontend(item: BackendAccount): Pick<
   'enabled' | 'status' | 'status_reason' | 'status_reason_code' | 'last_error_kind'
 > {
   const rawStatus = cleanString(item.status)
-  const quota = Number(item.quota ?? 0)
-  const imageQuotaUnknown = Boolean(item.image_quota_unknown)
   const lastRefreshError = cleanString(item.last_refresh_error || item.last_token_refresh_error)
 
   if (rawStatus === STATUS_DISABLED || rawStatus.toLowerCase() === 'disabled') {
@@ -370,16 +279,14 @@ function backendStatusToFrontend(item: BackendAccount): Pick<
     return {
       enabled: true,
       status: 'cooling',
-      status_reason: '远程确认图片额度已用完',
-      status_reason_code: 'image_quota_exhausted',
-      last_error_kind: 'quota_exhausted',
+      status_reason: '账号限流',
     }
   }
 
   return {
     enabled: true,
     status: 'ready',
-    status_reason: lastRefreshError || (!imageQuotaUnknown && quota <= 0 ? '本地额度待远程刷新，以请求前预检结果为准' : ''),
+    status_reason: lastRefreshError,
     status_reason_code: '',
     last_error_kind: lastRefreshError ? 'upstream_error' : '',
   }
@@ -392,49 +299,29 @@ function normalizeAccountStatusCategory(value: unknown): AccountStatusCategory |
     : undefined
 }
 
-function normalizeCheckoutLinkStatus(value: unknown): CheckoutLinkStatus {
-  const raw = cleanString(value).toLowerCase()
-  return ['ready', 'failed', 'pending', 'processing'].includes(raw)
-    ? raw as CheckoutLinkStatus
-    : ''
-}
-
-function optionalNonNegativeInteger(value: unknown): number | undefined {
-  if (value === null || value === undefined || value === '') return undefined
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : undefined
-}
-
-function optionalBoolean(value: unknown): boolean | undefined {
-  if (value === true || String(value).toLowerCase() === 'true') return true
-  if (value === false || String(value).toLowerCase() === 'false') return false
-  return undefined
-}
-
 function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<string>): Account {
   const accessToken = cleanString(item.access_token || item.accessToken)
   const id = displayIdForAccount(item, index, usedIds)
   if (accessToken) accountTokenById.set(id, accessToken)
 
-  const quota = Math.max(0, Number(item.quota ?? 0) || 0)
-  const imageQuotaUnknown = Boolean(item.image_quota_unknown)
   const rawStatus = cleanString(item.status)
   const status = backendStatusToFrontend(item)
   const createdAt = toTimestampSeconds(item.created_at)
   const updatedAt = toTimestampSeconds(item.updated_at || item.last_used_at || item.created_at)
-  const restoreAt = toTimestampSeconds(item.restore_at || item.quota_restore_at || item.reset_at)
   const lastRefreshError = cleanString(item.last_refresh_error || item.last_token_refresh_error)
   const type = cleanString(item.type || item.plan_type || 'free')
   const sourceType = cleanString(item.source_type || 'web')
   const email = cleanString(item.email)
   const userId = cleanString(item.user_id)
-  const checkoutFinalUrl = cleanString(item.checkout_final_url)
-  const checkoutFinalKind = cleanString(item.checkout_final_kind)
-  const checkoutUrl = cleanString(item.checkout_url || checkoutFinalUrl)
-  const checkoutStatus = normalizeCheckoutLinkStatus(item.checkout_link_status)
 
   return {
     id,
+    openai_api_key: item.openai_api_key && typeof item.openai_api_key === 'object'
+      ? item.openai_api_key as OpenAIAPIKeySummary
+      : undefined,
+    recharge_info: item.recharge_info && typeof item.recharge_info === 'object'
+      ? item.recharge_info as RechargeInfo
+      : undefined,
     access_token: accessToken,
     backend_status: rawStatus || STATUS_NORMAL,
     status_category: normalizeAccountStatusCategory(item.status_category),
@@ -443,95 +330,24 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
     user_id: userId,
     type,
     source_type: sourceType,
-    agent_identity_status: cleanString(item.agent_identity_status),
-    agent_runtime_id: cleanString(item.agent_runtime_id),
-    survival_status: cleanString(item.survival_status),
-    survival_alive: item.survival_alive === null ? null : optionalBoolean(item.survival_alive),
-    survival_last_checked_at: cleanString(item.survival_last_checked_at),
-    survival_last_confirmed_at: cleanString(item.survival_last_confirmed_at),
-    survival_observed_seconds: optionalNonNegativeInteger(item.survival_observed_seconds),
-    survival_plan_type: cleanString(item.survival_plan_type),
     proxy: cleanString(item.proxy),
+    login_ip: cleanString(item.login_ip),
+    login_socks5: cleanString(item.login_socks5),
+    login_ip_source: cleanString(item.login_ip_source),
+    login_network_at: cleanString(item.login_network_at),
     group_id: cleanString(item.group_id),
-    checkout_link_status: checkoutStatus || (checkoutFinalUrl ? 'ready' : ''),
-    checkout_final_url: checkoutFinalUrl || (checkoutFinalKind ? checkoutUrl : ''),
-    checkout_final_kind: checkoutFinalKind,
-    checkout_url: checkoutUrl,
-    checkout_hosted_url: cleanString(item.checkout_hosted_url),
-    checkout_chatgpt_url: cleanString(item.checkout_chatgpt_url),
-    checkout_session_id: cleanString(item.checkout_session_id),
-    checkout_processor_entity: cleanString(item.checkout_processor_entity),
-    checkout_channel: cleanString(item.checkout_channel),
-    checkout_country: cleanString(item.checkout_country),
-    checkout_currency: cleanString(item.checkout_currency),
-    checkout_ui_mode: cleanString(item.checkout_ui_mode),
-    checkout_provider: cleanString(item.checkout_provider),
-    checkout_kind: cleanString(item.checkout_kind),
-    checkout_payment_method: cleanString(item.checkout_payment_method),
-    checkout_amount_minor: optionalNonNegativeInteger(item.checkout_amount_minor),
-    checkout_is_free_trial: optionalBoolean(item.checkout_is_free_trial),
-    checkout_hosted_instructions_url: cleanString(item.checkout_hosted_instructions_url),
-    checkout_qr_image_url_png: cleanString(item.checkout_qr_image_url_png),
-    checkout_qr_image_url_svg: cleanString(item.checkout_qr_image_url_svg),
-    checkout_qr_code_data: cleanString(item.checkout_qr_code_data),
-    checkout_qr_expires_at: item.checkout_qr_expires_at ?? undefined,
-    checkout_qr_expires_at_unix: optionalNonNegativeInteger(item.checkout_qr_expires_at_unix),
-    checkout_qr_ttl_seconds: optionalNonNegativeInteger(item.checkout_qr_ttl_seconds),
-    checkout_plan: cleanString(item.checkout_plan),
-    checkout_session_status: cleanString(item.checkout_session_status),
-    checkout_payment_status: cleanString(item.checkout_payment_status),
-    checkout_promo_campaign: cleanString(item.checkout_promo_campaign),
-    checkout_promo_fallback_used: Boolean(item.checkout_promo_fallback_used),
-    checkout_created_at: cleanString(item.checkout_created_at),
-    checkout_last_attempt_at: cleanString(item.checkout_last_attempt_at),
-    checkout_attempt_count: Math.max(0, Number(item.checkout_attempt_count || 0) || 0),
-    checkout_last_error: cleanString(item.checkout_last_error),
-    checkout_last_error_at: cleanString(item.checkout_last_error_at),
-    checkout_upstream_status: Number(item.checkout_upstream_status || 0) || undefined,
-    quota,
-    image_quota_unknown: imageQuotaUnknown,
     name: email || `${type} / ${sourceType}`,
     cookie: maskToken(accessToken),
-    snlm0e: '',
-    push_id: '',
     enabled: status.enabled,
     status: status.status,
     status_reason: status.status_reason,
     status_reason_code: status.status_reason_code,
-    lanes: [...DEFAULT_LANES],
-    model_ids: { ...EMPTY_MODEL_IDS },
     failure_count: Number(item.fail ?? 0) || 0,
     success_count: Number(item.success ?? 0) || 0,
     last_error: lastRefreshError,
     last_error_kind: status.last_error_kind,
-    daily_usage: { fast: 0, thinking: 0, pro: 0, image: 0, music: 0, video: 0 },
-    quota_limits: {
-      enabled: !imageQuotaUnknown,
-      fast: -1,
-      thinking: -1,
-      pro: -1,
-      image: imageQuotaUnknown ? -1 : quota,
-      music: -1,
-      video: -1,
-    },
-    quota_summary: {
-      enabled: !imageQuotaUnknown,
-      period: 'current',
-      reset_in_seconds: 0,
-      conversation: { used: 0, limit: -1, remaining: -1, limited: false },
-      pro: { used: 0, limit: -1, remaining: -1, limited: false },
-      image: {
-        used: 0,
-        limit: imageQuotaUnknown ? -1 : quota,
-        remaining: imageQuotaUnknown ? -1 : quota,
-        limited: rawStatus === STATUS_LIMITED,
-      },
-      music: { used: 0, limit: -1, remaining: -1, limited: false },
-      video: { used: 0, limit: -1, remaining: -1, limited: false },
-    },
     last_used_at: toTimestampSeconds(item.last_used_at),
     created_at: createdAt,
-    restore_at: restoreAt,
     updated_at: updatedAt || createdAt,
   }
 }
@@ -540,7 +356,7 @@ export type AccountListParams = {
   page?: number
   page_size?: number
   keyword?: string
-  status?: 'all' | 'normal' | 'limited' | 'abnormal' | 'disabled' | 'valid_checkout'
+  status?: 'all' | 'normal' | 'limited' | 'abnormal' | 'disabled'
   group_id?: string
 }
 
@@ -591,8 +407,9 @@ function accountFromPayload(payload: Partial<Account>) {
     type: payload.type,
     source_type: payload.source_type,
     proxy: payload.proxy,
+    login_ip: payload.login_ip,
+    login_socks5: payload.login_socks5,
     group_id: payload.group_id,
-    quota: payload.quota,
     status: backendStatusForPayload(payload),
   }
 }
@@ -715,7 +532,25 @@ async function deleteAccountsByIds(accountIdsOrTokens: string[]) {
   }
 }
 
+export type AccountKeyLabel = {
+  api_key?: string
+  email?: string
+  masked_key?: string
+  balance?: number | null
+  currency?: string
+}
+type AccountRowSummary = Pick<Account, 'login_ip' | 'login_socks5'> & {
+  openai_api_key: OpenAIAPIKeySummary
+  refresh_error?: string
+}
+
 export const accountsApi = {
+  rowSummary: (item: Account) => apiClient.post<Pick<Account, 'email' | 'user_id' | 'access_token'>, AccountRowSummary>(
+    '/api/accounts/refresh-key', { email: item.email, user_id: item.user_id, access_token: accountTokenById.get(item.id) }, { timeout: 150000 },
+  ),
+  keyLabels: (params: AccountListParams) =>
+    apiClient.get<never, { items: AccountKeyLabel[] }>('/api/accounts/key-export', { params }),
+
   list: async (params?: AccountListParams) => {
     const response = await apiClient.get<never, BackendAccountsResponse>('/api/accounts', {
       params: params || undefined,
@@ -747,8 +582,9 @@ export const accountsApi = {
           type?: string
           source_type?: string
           status?: string
-          quota?: number
           proxy?: string
+          login_ip?: string
+          login_socks5?: string
           group_id?: string
         },
         BackendAccountMutationResponse
@@ -757,8 +593,9 @@ export const accountsApi = {
         type: account.type,
         source_type: account.source_type,
         status: account.status,
-        quota: account.quota,
         proxy: account.proxy,
+        login_ip: account.login_ip,
+        login_socks5: account.login_socks5,
         group_id: account.group_id,
       })
       return {
@@ -793,6 +630,18 @@ export const accountsApi = {
         access_token: accessToken,
         source_type: cleanString(payload.source_type) || fallbackSourceType,
         status: cleanString(payload.status) || STATUS_NORMAL,
+      }
+      // Keep the recorded login endpoint independent of later routing changes.
+      if (nextPayload.source_type === 'batch-login' && !nextPayload.login_socks5) {
+        const proxy = cleanString(payload.proxy)
+        if (/^socks5h?:\/\//i.test(proxy)) {
+          try {
+            const endpoint = new URL(proxy)
+            if (endpoint.hostname && endpoint.port) nextPayload.login_socks5 = endpoint.host
+          } catch {
+            // No usable endpoint was reported for the login.
+          }
+        }
       }
       delete nextPayload.accessToken
       deduped.set(accessToken, nextPayload)
@@ -868,38 +717,6 @@ export const accountsApi = {
     return { status: 'ok', account: undefined as unknown as Account }
   },
 
-  extractCheckout: async (accountId: string) => {
-    const payload = {
-      access_token: resolveToken(accountId),
-    }
-    const response = await apiClient.post<
-      typeof payload,
-      BackendAccountMutationResponse & Record<string, unknown>
-    >('/api/accounts/checkout-session', payload)
-    return {
-      checkout_link_status: normalizeCheckoutLinkStatus(response.checkout_link_status),
-      checkout_final_url: cleanString(response.checkout_final_url),
-      checkout_final_kind: cleanString(response.checkout_final_kind),
-      checkout_url: cleanString(response.checkout_url),
-      checkout_chatgpt_url: cleanString(response.checkout_chatgpt_url || response.chatgpt_checkout_url),
-      checkout_hosted_url: cleanString(response.checkout_hosted_url || response.hosted_checkout_url),
-      checkout_payment_method: cleanString(response.checkout_payment_method),
-      checkout_amount_minor: optionalNonNegativeInteger(response.checkout_amount_minor),
-      checkout_is_free_trial: optionalBoolean(response.checkout_is_free_trial),
-      account: response.item ? mapBackendAccount(response.item, 0, new Set()) : undefined,
-    }
-  },
-
-  enqueueCheckoutRetries: async (accountIds: string[]) => {
-    const accessTokens = Array.from(new Set(
-      accountIds.map((accountId) => resolveToken(accountId)).filter(Boolean),
-    ))
-    return apiClient.post<
-      { access_tokens: string[] },
-      { queued?: number; skipped?: number }
-    >('/api/accounts/checkout-retries', { access_tokens: accessTokens })
-  },
-
   refreshAccountsWithProgress: (
     accountIdsOrTokens: string[],
     onProgress?: (progress: AccountRefreshProgress) => void,
@@ -909,16 +726,37 @@ export const accountsApi = {
     onProgress?: (progress: AccountRefreshProgress) => void,
   ) => refreshAndPollWithProgress([], onProgress, { all: true }),
 
-  exportAccounts: (accountIdsOrTokens: string[], format: 'json' | 'zip' | 'cpa' | 'sub2api' | 'agent_identity' = 'json') =>
-    apiClient.post<{ access_tokens: string[]; format: 'json' | 'zip' | 'cpa' | 'sub2api' | 'agent_identity' }, Blob>('/api/accounts/export', {
-      access_tokens: Array.from(new Set(accountIdsOrTokens.map(resolveToken).filter(Boolean))),
-      format,
-    }, {
-      responseType: 'blob',
+  queryRechargeInfo: (accountId: string) =>
+    apiClient.post<{ access_token: string }, RechargeInfo>('/api/accounts/recharge-info', {
+      access_token: resolveToken(accountId),
     }),
 
-  resetAccountState: async (accountId: string) => {
-    return updateStatus(accountId, STATUS_NORMAL)
+  extractOpenAIAPIKey: async (accountId: string, credentials?: OpenAIHeadlessLoginCredentials) => {
+    const response = await apiClient.post<
+      { access_token: string } & Partial<OpenAIHeadlessLoginCredentials>,
+      OpenAIAPIKeyMutationResponse
+    >('/api/accounts/openai-api-key/extract', {
+      access_token: resolveToken(accountId),
+      ...credentials,
+    }, { timeout: 0 })
+    return {
+      item: response.item,
+      account: response.account ? mapBackendAccount(response.account, 0, new Set()) : undefined,
+      created: Boolean(response.created),
+      apiKey: cleanString(response.api_key),
+      warning: cleanString(response.warning),
+    }
+  },
+
+  setOpenAIAPIKeyAuto: async (accountId: string, enabled: boolean) => {
+    const response = await apiClient.post<
+      { access_token: string; enabled: boolean },
+      OpenAIAPIKeyMutationResponse
+    >('/api/accounts/openai-api-key/auto', { access_token: resolveToken(accountId), enabled })
+    return {
+      item: response.item,
+      account: response.account ? mapBackendAccount(response.account, 0, new Set()) : undefined,
+    }
   },
 
   bindGroup: async (accountIdsOrTokens: string[], groupId: string) => {
@@ -954,9 +792,4 @@ export const accountsApi = {
   bulkDelete: (accountIds: string[]) =>
     deleteAccountsByIds(accountIds),
 
-  resolveCookie: async (_cookie: string) => ({
-    status: 'unsupported',
-    snlm0e: '',
-    model_ids: { ...EMPTY_MODEL_IDS },
-  }),
 }

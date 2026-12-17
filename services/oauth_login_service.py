@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from curl_cffi import requests
 
 from services.proxy_service import proxy_settings
-from services.register.openai_register import (
+from services.oauth_defaults import (
     auth_base,
     common_headers,
     platform_auth0_client,

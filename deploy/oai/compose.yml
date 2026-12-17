@@ -1,0 +1,27 @@
+name: oai
+services:
+  app:
+    image: ${OAI_IMAGE:?Set OAI_IMAGE to the release image}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9510:80"
+    env_file: .env
+    environment:
+      STORAGE_BACKEND: json
+      CHATGPT2API_BASE_URL: https://creative.cheap/oai
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./config.json:/app/config.json
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/health?format=json', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

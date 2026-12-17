@@ -5,7 +5,10 @@ export const authApi = {
   async login(data: LoginRequest) {
     setAuthToken(data.password)
     try {
-      return await apiClient.post<never, LoginResponse>('/auth/login')
+      return await apiClient.post<never, LoginResponse>('/auth/login', {
+        username: data.username,
+        password: data.password,
+      })
     } catch (error) {
       clearAuthToken()
       throw error

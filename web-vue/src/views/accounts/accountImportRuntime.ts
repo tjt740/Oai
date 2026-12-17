@@ -6,7 +6,12 @@ import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import type { useAccountBulkProgressRuntime } from './accountBulkProgressRuntime'
 
-export type AccountImportMode = 'oauth_login' | 'access_token' | 'session_json' | 'cpa_json' | 'remote_cpa' | 'sub2api'
+export const ACCOUNT_IMPORT_MODES = [
+  { label: 'OAuth 登录已有账号', value: 'oauth_login' },
+  { label: '导入 Access Token', value: 'access_token' },
+  { label: '导入 Session JSON', value: 'session_json' },
+] as const
+export type AccountImportMode = typeof ACCOUNT_IMPORT_MODES[number]['value']
 
 const IMPORT_BATCH_SIZE = 20
 
@@ -56,37 +61,6 @@ function parseSessionJsonAccount(rawText: string): AccountImportPayload {
   }
 }
 
-function tokenFromCPAAccount(value: unknown): string {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
-  const source = value as Record<string, unknown>
-  return String(source.access_token || source.accessToken || '').trim()
-}
-
-function parseCPAJsonTokens(rawText: string, label: string) {
-  const text = rawText.trim()
-  if (!text) throw new Error(`${label} 是空文件`)
-  const parsed = JSON.parse(text)
-  const candidates: unknown[] = []
-
-  if (Array.isArray(parsed)) {
-    candidates.push(...parsed)
-  } else if (parsed && typeof parsed === 'object') {
-    if (tokenFromCPAAccount(parsed)) {
-      candidates.push(parsed)
-    } else {
-      const source = parsed as Record<string, unknown>
-      for (const key of ['accounts', 'items', 'data', 'results']) {
-        const rows = source[key]
-        if (Array.isArray(rows)) candidates.push(...rows)
-      }
-    }
-  }
-
-  const tokens = uniqueTokens(candidates.map(tokenFromCPAAccount).filter(Boolean))
-  if (!tokens.length) throw new Error(`${label} 中没有找到 access_token`)
-  return tokens
-}
-
 export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
   const importBusy = ref(false)
   const showImportModal = ref(false)
@@ -100,15 +74,6 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
   const sessionJsonText = ref('')
   const toast = useToast()
   const confirmDialog = useConfirmDialog()
-
-  const importModeOptions = [
-    { label: 'OAuth 登录已有账号', value: 'oauth_login' },
-    { label: '导入 Access Token', value: 'access_token' },
-    { label: '导入 Session JSON', value: 'session_json' },
-    { label: '导入 CPA JSON 文件', value: 'cpa_json' },
-    { label: '从远程 CPA 服务器导入', value: 'remote_cpa' },
-    { label: '从 Sub2API 服务器导入', value: 'sub2api' },
-  ] as const
 
   function setImportMode(mode: AccountImportMode) {
     importMode.value = mode
@@ -209,7 +174,6 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
             total: normalizedTokens.length,
             processed,
             done: processed >= normalizedTokens.length,
-            total_quota: 0,
           })
         }
       }
@@ -219,7 +183,6 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
       options.bulkProgress.finish({
         total: normalizedTokens.length,
         processed,
-        total_quota: 0,
       })
       if (stopped) {
         toast.warning(`${title}已停止：已处理 ${processed}/${normalizedTokens.length} 个`)
@@ -240,7 +203,6 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
         total: normalizedTokens.length,
         processed,
         error: options.normalizeErrorMessage(error),
-        total_quota: 0,
       })
       options.setError(`${title}失败`, error)
     } finally {
@@ -355,30 +317,11 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
     }
   }
 
-  async function importLocalCPAFiles(files: FileList | File[] | null | undefined) {
-    const fileList = Array.from(files || [])
-    if (!fileList.length) return
-    importBusy.value = true
-    try {
-      const tokens: string[] = []
-      for (const file of fileList) {
-        const text = await file.text()
-        tokens.push(...parseCPAJsonTokens(text, file.name))
-      }
-      importBusy.value = false
-      await importTokenBatch(tokens, 'cpa_json', '导入 CPA JSON 文件')
-    } catch (error) {
-      options.setError('导入 CPA JSON 文件失败', error)
-    } finally {
-      importBusy.value = false
-    }
-  }
-
   return {
     importBusy,
     showImportModal,
     importMode,
-    importModeOptions,
+    importModeOptions: ACCOUNT_IMPORT_MODES,
     oauthEmailHint,
     oauthCallbackText,
     oauthSessionId,
@@ -396,6 +339,5 @@ export function useAccountImportRuntime(options: AccountImportRuntimeOptions) {
     openOAuthAuthorizeUrl,
     copyOAuthAuthorizeUrl,
     finishOAuthLogin,
-    importLocalCPAFiles,
   }
 }

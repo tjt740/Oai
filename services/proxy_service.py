@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
 import json
 import os
-from pathlib import Path
 import random
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Callable, Mapping
 from urllib import request as urllib_request
 from urllib.parse import urlparse
@@ -20,10 +20,8 @@ from curl_cffi.requests import Session
 from services.config import config
 from services.proxy_format import colon_proxy_to_url
 
-
 FlareSolverrRequestMethod = Callable[[str, bytes, dict[str, str], float], bytes]
 
-DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY_LIMIT = 30
 _COMPOSE_PRIVOXY_URL = "http://privoxy:8118"
 _DEFAULT_HOST_PRIVOXY_PORT = 40080
 def _replace_proxy_scheme(candidate: str, scheme: str) -> str:
@@ -97,9 +95,6 @@ class ProxyRuntimeProfile:
     proxy_group_id: str = ""
     proxy_node_id: str = ""
     proxy_node_name: str = ""
-    image_concurrency_limit: int = 0
-    image_egress_reserved: bool = False
-    image_egress_wait_ms: int = 0
     resource: bool = False
     runtime_enabled: bool = False
     egress_mode: str = "direct"
@@ -163,9 +158,6 @@ class ProxyGroupSelection:
     group_id: str = ""
     node_id: str = ""
     node_name: str = ""
-    image_concurrency_limit: int = 0
-    image_egress_reserved: bool = False
-    image_egress_wait_ms: int = 0
 
     @property
     def egress_key(self) -> str:
@@ -190,9 +182,6 @@ class ResolvedProxyReference:
     proxy_group_id: str = ""
     proxy_node_id: str = ""
     proxy_node_name: str = ""
-    image_concurrency_limit: int = 0
-    image_egress_reserved: bool = False
-    image_egress_wait_ms: int = 0
 
 
 class FlareSolverrClearanceProvider:
@@ -263,9 +252,7 @@ class ProxySettingsStore:
         self._clearance_cache: dict[tuple[str, str], ClearanceBundle] = {}
         self._provider_cache: dict[str, FlareSolverrClearanceProvider] = {}
         self._flight_locks: dict[tuple[str, str], threading.Lock] = {}
-        self._egress_inflight: dict[str, int] = {}
         self._lock = threading.RLock()
-        self._egress_condition = threading.Condition(self._lock)
 
     def get_profile(
         self,
@@ -273,7 +260,6 @@ class ProxySettingsStore:
         proxy: str = "",
         resource: bool = False,
         upstream: bool = False,
-        reserve_image_egress: bool = False,
     ) -> ProxyRuntimeProfile:
         runtime = self._get_runtime_settings()
         clearance = dict(runtime.get("clearance") if isinstance(runtime.get("clearance"), dict) else {})
@@ -295,9 +281,6 @@ class ProxySettingsStore:
         proxy_group_id = ""
         proxy_node_id = ""
         proxy_node_name = ""
-        image_concurrency_limit = 0
-        image_egress_reserved = False
-        image_egress_wait_ms = 0
 
         account_proxy = _clean((account or {}).get("proxy") if isinstance(account, dict) else "")
         if account_proxy:
@@ -305,7 +288,6 @@ class ProxySettingsStore:
                 account_proxy,
                 source="account",
                 terminal_when_unresolved=True,
-                reserve_image_egress=reserve_image_egress,
             )
             selected_proxy, source, terminal = resolved.proxy_url, resolved.source, resolved.terminal
             egress_key = resolved.egress_key
@@ -313,9 +295,6 @@ class ProxySettingsStore:
             proxy_group_id = resolved.proxy_group_id
             proxy_node_id = resolved.proxy_node_id
             proxy_node_name = resolved.proxy_node_name
-            image_concurrency_limit = resolved.image_concurrency_limit
-            image_egress_reserved = resolved.image_egress_reserved
-            image_egress_wait_ms = resolved.image_egress_wait_ms
 
         if not selected_proxy and not terminal:
             account_group_proxy = self._account_group_proxy_reference(account)
@@ -324,7 +303,6 @@ class ProxySettingsStore:
                     account_group_proxy,
                     source="account_group",
                     terminal_when_unresolved=False,
-                    reserve_image_egress=reserve_image_egress,
                 )
                 selected_proxy, source, terminal = resolved.proxy_url, resolved.source, resolved.terminal
                 egress_key = resolved.egress_key
@@ -332,9 +310,6 @@ class ProxySettingsStore:
                 proxy_group_id = resolved.proxy_group_id
                 proxy_node_id = resolved.proxy_node_id
                 proxy_node_name = resolved.proxy_node_name
-                image_concurrency_limit = resolved.image_concurrency_limit
-                image_egress_reserved = resolved.image_egress_reserved
-                image_egress_wait_ms = resolved.image_egress_wait_ms
 
         if not selected_proxy and not terminal:
             explicit_proxy = _clean(proxy)
@@ -343,7 +318,6 @@ class ProxySettingsStore:
                     explicit_proxy,
                     source="explicit",
                     terminal_when_unresolved=True,
-                    reserve_image_egress=reserve_image_egress,
                 )
                 selected_proxy, source, terminal = resolved.proxy_url, resolved.source, resolved.terminal
                 egress_key = resolved.egress_key
@@ -351,9 +325,6 @@ class ProxySettingsStore:
                 proxy_group_id = resolved.proxy_group_id
                 proxy_node_id = resolved.proxy_node_id
                 proxy_node_name = resolved.proxy_node_name
-                image_concurrency_limit = resolved.image_concurrency_limit
-                image_egress_reserved = resolved.image_egress_reserved
-                image_egress_wait_ms = resolved.image_egress_wait_ms
 
         if not selected_proxy and not terminal:
             legacy_proxy = _clean(self._config.get_proxy_settings())
@@ -362,7 +333,6 @@ class ProxySettingsStore:
                     legacy_proxy,
                     source="default",
                     terminal_when_unresolved=False,
-                    reserve_image_egress=reserve_image_egress,
                 )
                 selected_proxy, source, terminal = resolved.proxy_url, resolved.source, resolved.terminal
                 egress_key = resolved.egress_key
@@ -370,9 +340,6 @@ class ProxySettingsStore:
                 proxy_group_id = resolved.proxy_group_id
                 proxy_node_id = resolved.proxy_node_id
                 proxy_node_name = resolved.proxy_node_name
-                image_concurrency_limit = resolved.image_concurrency_limit
-                image_egress_reserved = resolved.image_egress_reserved
-                image_egress_wait_ms = resolved.image_egress_wait_ms
 
         if not selected_proxy and not terminal and runtime_proxy:
             selected_proxy = runtime_proxy
@@ -388,9 +355,6 @@ class ProxySettingsStore:
             proxy_group_id=proxy_group_id,
             proxy_node_id=proxy_node_id,
             proxy_node_name=proxy_node_name,
-            image_concurrency_limit=max(0, int(image_concurrency_limit or 0)),
-            image_egress_reserved=bool(image_egress_reserved),
-            image_egress_wait_ms=max(0, int(image_egress_wait_ms or 0)),
             resource=bool(resource),
             runtime_enabled=runtime_enabled,
             egress_mode=egress_mode,
@@ -412,7 +376,6 @@ class ProxySettingsStore:
         *,
         resource: bool = False,
         upstream: bool = False,
-        reserve_image_egress: bool = False,
     ) -> ProxyRuntimeProfile | None:
         reference = self.get_fallback_proxy_reference()
         if not reference:
@@ -422,7 +385,6 @@ class ProxySettingsStore:
             proxy=reference,
             resource=resource,
             upstream=upstream,
-            reserve_image_egress=reserve_image_egress,
         )
         source = str(profile.proxy_source or "direct").strip() or "direct"
         if source.startswith("explicit"):
@@ -575,7 +537,6 @@ class ProxySettingsStore:
             "proxy_source": profile.proxy_source,
             "egress_key": profile.egress_key,
             "egress_label": profile.egress_label,
-            "image_concurrency_limit": profile.image_concurrency_limit,
             "has_proxy": bool(profile.proxy_url),
             "skip_ssl_verify": profile.skip_ssl_verify,
             "clearance_enabled": profile.clearance_enabled,
@@ -586,33 +547,6 @@ class ProxySettingsStore:
 
     def should_skip_ssl_verify(self) -> bool:
         return bool(self._get_runtime_settings().get("skip_ssl_verify"))
-
-    def acquire_image_egress(self, profile: ProxyRuntimeProfile) -> int:
-        if bool(getattr(profile, "image_egress_reserved", False)):
-            return max(0, int(getattr(profile, "image_egress_wait_ms", 0) or 0))
-        limit = max(0, int(getattr(profile, "image_concurrency_limit", 0) or 0))
-        if limit <= 0:
-            return 0
-        key = _clean(getattr(profile, "egress_key", "")) or _egress_key_for_proxy(profile.proxy_url)
-        started = time.perf_counter()
-        with self._egress_condition:
-            while int(self._egress_inflight.get(key, 0)) >= limit:
-                self._egress_condition.wait(timeout=1.0)
-            self._egress_inflight[key] = int(self._egress_inflight.get(key, 0)) + 1
-        return int((time.perf_counter() - started) * 1000)
-
-    def release_image_egress(self, profile: ProxyRuntimeProfile) -> None:
-        limit = max(0, int(getattr(profile, "image_concurrency_limit", 0) or 0))
-        if limit <= 0:
-            return
-        key = _clean(getattr(profile, "egress_key", "")) or _egress_key_for_proxy(profile.proxy_url)
-        with self._egress_condition:
-            current = int(self._egress_inflight.get(key, 0))
-            if current <= 1:
-                self._egress_inflight.pop(key, None)
-            else:
-                self._egress_inflight[key] = current - 1
-            self._egress_condition.notify_all()
 
     def _get_runtime_settings(self) -> dict[str, object]:
         try:
@@ -655,7 +589,6 @@ class ProxySettingsStore:
         *,
         source: str,
         terminal_when_unresolved: bool,
-        reserve_image_egress: bool = False,
     ) -> ResolvedProxyReference:
         raw = _clean(value)
         lower = raw.lower()
@@ -675,7 +608,6 @@ class ProxySettingsStore:
         if lower.startswith("group:"):
             selection = self._resolve_proxy_group(
                 raw.split(":", 1)[1],
-                reserve_image_egress=reserve_image_egress,
             )
             return ResolvedProxyReference(
                 proxy_url=selection.proxy_url,
@@ -686,9 +618,6 @@ class ProxySettingsStore:
                 proxy_group_id=selection.group_id,
                 proxy_node_id=selection.node_id,
                 proxy_node_name=selection.node_name,
-                image_concurrency_limit=selection.image_concurrency_limit,
-                image_egress_reserved=selection.image_egress_reserved,
-                image_egress_wait_ms=selection.image_egress_wait_ms,
             )
         return ResolvedProxyReference(
             proxy_url=raw,
@@ -710,8 +639,6 @@ class ProxySettingsStore:
     def _resolve_proxy_group(
         self,
         group_id: object,
-        *,
-        reserve_image_egress: bool = False,
     ) -> ProxyGroupSelection:
         normalized = _clean(group_id)
         if not normalized:
@@ -727,51 +654,9 @@ class ProxySettingsStore:
             ]
             if not nodes:
                 return ProxyGroupSelection()
-            started = time.perf_counter()
-            indexed_nodes = list(enumerate(nodes))
-            with self._egress_condition:
-                while True:
-                    available_nodes = [
-                        (node_index, node)
-                        for node_index, node in indexed_nodes
-                        if self._proxy_node_has_image_capacity(normalized, node, node_index)
-                    ]
-                    if available_nodes:
-                        selected_index, selected = random.choice(available_nodes)
-                        selection = _proxy_group_selection(normalized, selected, selected_index)
-                        if reserve_image_egress and selection.image_concurrency_limit > 0:
-                            self._egress_inflight[selection.egress_key] = int(
-                                self._egress_inflight.get(selection.egress_key, 0)
-                            ) + 1
-                            selection = replace(
-                                selection,
-                                image_egress_reserved=True,
-                                image_egress_wait_ms=int((time.perf_counter() - started) * 1000),
-                            )
-                        return selection
-                    if not reserve_image_egress:
-                        selected_index, selected = min(
-                            indexed_nodes,
-                            key=lambda item: self._proxy_node_load_score(normalized, item[1], item[0]),
-                        )
-                        return _proxy_group_selection(normalized, selected, selected_index)
-                    self._egress_condition.wait(timeout=1.0)
+            index, node = random.choice(list(enumerate(nodes)))
+            return _proxy_group_selection(normalized, node, index)
         return ProxyGroupSelection()
-
-    def _proxy_node_has_image_capacity(self, group_id: str, node: Mapping[str, object], index: int) -> bool:
-        limit = _proxy_node_image_concurrency_limit(node)
-        if limit <= 0:
-            return True
-        key = _proxy_group_node_key(group_id, node, index)
-        return int(self._egress_inflight.get(key, 0)) < limit
-
-    def _proxy_node_load_score(self, group_id: str, node: Mapping[str, object], index: int) -> tuple[float, int]:
-        key = _proxy_group_node_key(group_id, node, index)
-        current = int(self._egress_inflight.get(key, 0))
-        limit = _proxy_node_image_concurrency_limit(node)
-        if limit <= 0:
-            return 0.0, current
-        return current / max(1, limit), current
 
     def _bundle_for_headers(self, profile: ProxyRuntimeProfile, target_host: str) -> ClearanceBundle | None:
         key = self._cache_key(profile.proxy_url, target_host)
@@ -883,18 +768,6 @@ def _proxy_group_node_key(group_id: str, node: Mapping[str, object], index: int)
     return f"group:{group_id}:{_proxy_node_id(node, index)}"
 
 
-def _proxy_node_image_concurrency_limit(node: Mapping[str, object]) -> int:
-    for key in ("image_concurrency_limit", "image_concurrency", "max_image_concurrency"):
-        value = node.get(key)
-        if value is None or value == "":
-            continue
-        try:
-            return max(0, int(float(value)))
-        except (OverflowError, TypeError, ValueError):
-            return DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY_LIMIT
-    return DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY_LIMIT
-
-
 def _proxy_group_selection(group_id: str, node: Mapping[str, object], index: int) -> ProxyGroupSelection:
     node_id = _proxy_node_id(node, index)
     return ProxyGroupSelection(
@@ -902,7 +775,6 @@ def _proxy_group_selection(group_id: str, node: Mapping[str, object], index: int
         group_id=group_id,
         node_id=node_id,
         node_name=_clean(node.get("name")) or node_id,
-        image_concurrency_limit=_proxy_node_image_concurrency_limit(node),
     )
 
 

@@ -1,468 +1,106 @@
 <template>
-  <div class="relative space-y-8">
-    <div class="flex items-center justify-between gap-3">
-      <ConsoleSegmentedTabs
-        :model-value="activeAccountPlatform"
-        :options="accountPlatformOptions"
-        fit="content"
-        aria-label="账号平台"
-        @update:model-value="setActiveAccountPlatform(String($event))"
-      />
-    </div>
-
-    <PagePanel v-if="activeAccountPlatform === 'gpt'" class="space-y-5">
-      <div class="accounts-toolbar">
-        <div class="accounts-toolbar-row accounts-toolbar-row-main">
-          <FilterToolbar class="accounts-toolbar-filters" :bordered="false">
-            <Input
-              :model-value="keyword"
-              type="text"
-              placeholder="搜索账号 ID / 邮箱 / Token / 类型 / 来源"
-              block
-              root-class="min-w-[14rem] flex-1 md:max-w-sm"
-              @update:model-value="keyword = $event.trim()"
-            />
-            <GroupedSelectMenu
-              v-model="statusFilter"
-              :options="statusFilterOptions"
-              placeholder="状态筛选"
-              selected-indicator="none"
-              aria-label="账号状态筛选"
-            />
-            <GroupedSelectMenu
-              v-model="groupFilter"
-              :options="groupFilterOptions"
-              placeholder="账号组"
-              selected-indicator="none"
-              aria-label="账号组筛选"
-            />
-          </FilterToolbar>
-
-          <div class="accounts-toolbar-summary">
-            <AccountSelectionSummary
-              :all-selected="allVisibleSelected"
-              :total-count="accountListTotal"
-              :selected-count="selectedCount"
-              :view-mode="viewMode"
-              @toggle-all="toggleSelectAllVisible"
-              @update:view-mode="setViewMode"
-            />
-          </div>
-        </div>
-
-        <div class="accounts-toolbar-row accounts-toolbar-row-actions">
-          <div class="accounts-toolbar-action-cluster">
-            <FilterToolbar class="accounts-toolbar-group accounts-toolbar-group-ops" :bordered="false" gap="tight">
-              <Button
-                size="sm"
-                variant="outline"
-                :root-class="accountToolbarButtonClass"
-                :disabled="accountGroupsLoading"
-                @click="openAccountGroupsModal"
-              >
-                账号组管理
-              </Button>
-              <FloatingActionMenu
-                label="导入 / 添加"
-                :items="accountEntryItems"
-                :disabled="importBusy"
-                align="left"
-                :trigger-class="accountToolbarMenuClass"
-                @select="handleAccountEntryAction"
-              />
-              <FloatingActionMenu
-                label="导出"
-                :items="exportMenuItems"
-                :disabled="exportBusy"
-                align="left"
-                :trigger-class="accountToolbarMenuClass"
-                @select="handleExportAction"
-              />
-              <FloatingActionMenu
-                label="批量操作"
-                :items="toolbarBatchMenuItems"
-                :disabled="batchBusy"
-                align="left"
-                :trigger-class="accountToolbarMenuClass"
-                @select="handleToolbarBatchAction"
-              />
-            </FilterToolbar>
-          </div>
-
-          <FilterToolbar class="accounts-toolbar-group accounts-toolbar-group-refresh" :bordered="false" gap="tight">
-            <Button
-              size="sm"
-              variant="outline"
-              :root-class="accountToolbarSecondaryClass"
-              :disabled="loading || batchBusy"
-              @click="loadData"
-            >
-              刷新列表
-            </Button>
-          </FilterToolbar>
+  <div class="relative">
+    <section class="ac-surface ac-workspace" aria-label="账号管理">
+      <div class="ac-top">
+        <nav class="ac-tabs" aria-label="筛选账号状态">
+          <button v-for="option in statusFilterOptions" :key="option.value"
+            :data-tone="option.value" :aria-pressed="statusFilter === option.value"
+            @click="statusFilter = option.value">
+            <i v-if="option.value !== 'all'" class="ac-dot" />
+            {{ option.value === 'all' ? '全部' : option.label }}
+            <span v-if="statusFilter === option.value" class="ac-total">{{ loading || listError ? '…' : accountListTotal }}</span>
+          </button>
+        </nav>
+        <div class="ac-actions">
+          <AccountBulkBar v-if="selectedCount && !listError" :selected-count="selectedCount"
+            :busy="batchBusy || loading" :busy-label="batchActionLabel"
+            :items="batchMenuItems" @select="handleBatchAction" @clear="clearSelection" />
+          <AccountManageMenu :items="manageMenu" @select="manage"
+            :selected="pagedAccounts.filter(row => isSelected(row.id))"
+            :filters="{ keyword: keyword.trim(), status: statusFilter, group_id: groupFilter }"
+            :copy-disabled="loading || !!listError || !pagedAccounts.length" />
+          <FloatingActionMenu label="添加账号" trigger-class="ac-primary" :items="accountEntryItems"
+            :disabled="importBusy" @select="handleAccountEntryAction" />
         </div>
       </div>
 
-      <PageLoadingState
-        v-if="loading && filteredAccounts.length === 0"
-        title="正在加载账号"
-        description="读取账号列表、分组和分页状态。"
-      />
-
-      <TableShell v-else-if="viewMode === 'list'">
-        <table class="min-w-[1080px] w-full text-left text-sm">
-          <thead class="text-xs uppercase tracking-[0.16em] text-muted-foreground">
-            <tr>
-              <th class="w-12 py-3 pr-4">
-                <Checkbox
-                  :model-value="allVisibleSelected"
-                  @update:model-value="toggleSelectAllVisible"
-                />
-              </th>
-              <th class="py-3 pr-5">TOKEN</th>
-              <th class="py-3 pr-5">类型 / 来源</th>
-              <th class="py-3 pr-5">状态</th>
-              <th class="py-3 pr-5">账户信息</th>
-              <th class="py-3 pr-5">创建时间</th>
-              <th class="py-3 pr-5">图片额度</th>
-              <th class="py-3 pr-5">恢复时间</th>
-              <th class="py-3 pr-5">成功 / 失败</th>
-              <th class="py-3 text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody class="text-sm text-foreground">
-            <tr v-if="!loading && filteredAccounts.length === 0">
-              <td colspan="10" class="py-6">
-                <EmptyState
-                  plain
-                  title="暂无账号数据"
-                  description="可以先用 OAuth 登录已有账号，也可以导入 Access Token、Session JSON 或 CPA JSON 文件。"
-                />
-              </td>
-            </tr>
-            <AccountTableRow
-              v-for="item in pagedAccounts"
-              :key="item.id"
-              :item="item"
-              :selected="isSelected(item.id)"
-              :refreshing="refreshingAccountId === item.id"
-              :resetting="resettingAccountId === item.id"
-              :status-detail-card-class="accountStatusDetailCardClass"
-              :status-detail-text="accountStatusDetailText"
-              @toggle-select="toggleSelect"
-              @copy-token="copyAccountToken"
-              @edit="openEditModal"
-              @toggle-enabled="toggleEnabled"
-              @refresh-token="refreshToken"
-              @reset-state="resetAccountState"
-              @copy-final-checkout-link="copyFinalCheckoutLink"
-              @open-final-checkout-link="openFinalCheckoutLink"
-              @remove="removeAccount"
-            />
-          </tbody>
-        </table>
-      </TableShell>
-
-      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <div v-if="!loading && filteredAccounts.length === 0" class="col-span-full">
-          <EmptyState
-            plain
-            title="暂无账号数据"
-            description="可以先用 OAuth 登录已有账号，也可以导入 Access Token、Session JSON 或 CPA JSON 文件。"
-          />
+      <div class="ac-toolbar">
+        <div class="ac-search">
+          <AccountIcon name="search" :size="18" />
+          <input v-model="keyword" aria-label="搜索账号" placeholder="搜索邮箱、Key、IP 或状态"
+            title="支持邮箱、ID、Key、登录 IP、套餐、状态、账号组和来源，多个条件用空格分开" @keydown.esc="keyword = ''" />
+          <button v-if="keyword" class="ac-icon" aria-label="清空搜索" @click="keyword = ''">
+            <AccountIcon name="close" />
+          </button>
         </div>
+        <div class="ac-group-select">
+          <GroupedSelectMenu v-model="groupFilter" :options="groupFilterOptions" aria-label="账号组筛选" block />
+        </div>
+        <button v-if="hasFilters" class="ac-clear" @click="clearFilters">清空筛选</button>
+        <div class="ac-views" role="group" aria-label="切换视图">
+          <button v-for="view in views" :key="view.id" :aria-pressed="viewMode === view.id"
+            :title="view.title" @click="setViewMode(view.id)">
+            <AccountIcon :name="view.id" />{{ view.label }}
+          </button>
+        </div>
+        <button class="ac-icon ac-reload" :disabled="loading || batchBusy" aria-label="刷新列表"
+          title="刷新列表" @click="loadData()">
+          <AccountIcon name="refresh" :class="{ 'animate-spin': loading }" />
+        </button>
+      </div>
 
-        <AccountGridCard
-          v-for="item in pagedAccounts"
-          :key="`${item.id}-card`"
-          :item="item"
-          :selected="isSelected(item.id)"
-          :refreshing="refreshingAccountId === item.id"
-          :resetting="resettingAccountId === item.id"
-          :status-detail-card-class="accountStatusDetailCardClass"
-          :status-detail-text="accountStatusDetailText"
-          @toggle-select="toggleSelect"
-          @copy-token="copyAccountToken"
-          @edit="openEditModal"
-          @toggle-enabled="toggleEnabled"
-          @refresh-token="refreshToken"
-          @reset-state="resetAccountState"
-          @copy-final-checkout-link="copyFinalCheckoutLink"
-          @open-final-checkout-link="openFinalCheckoutLink"
-          @remove="removeAccount"
+      <LoginProgress @view="viewLoginProgress" />
+
+      <div v-if="listError" class="ac-empty" role="alert">
+        <strong>账号加载失败</strong>
+        <button class="ac-clear" @click="loadData()">重试</button>
+      </div>
+      <PageLoadingState v-else-if="loading && !pagedAccounts.length" title="正在加载账号" />
+      <div v-else-if="!pagedAccounts.length" class="ac-empty">
+        <AccountIcon name="search" :size="26" />
+        <strong>{{ hasFilters ? '没有匹配的账号' : '暂无账号' }}</strong>
+        <button v-if="hasFilters" class="ac-clear" @click="clearFilters">清空筛选</button>
+        <span v-else>通过「添加账号」手动添加或导入账号。</span>
+      </div>
+      <AccountResults v-else :items="pagedAccounts" :mode="viewMode"
+        :aria-busy="loading" :inert="loading || undefined" :all-selected="allVisibleSelected" :is-selected="isSelected"
+        :api-key-busy-id="apiKeyBusyId" :api-key-auto-busy-id="apiKeyAutoBusyId" :recharge-busy-id="rechargeBusyId"
+        :group-label="accountGroupLabel" @toggle="toggleSelect" @toggle-all="toggleSelectAllVisible"
+        @filter="groupFilter = $event" @edit="openEditModal" @copy="copyAccountField"
+        @copy-token="copyAccountToken" @extract="extractOpenAIAPIKey" @auto="toggleOpenAIAPIKeyAuto"
+        @recharge="queryRechargeInfo" />
+
+      <ListPagination v-if="!listError" v-model:page="currentPage" v-model:page-size="pageSize" class="ac-pagination"
+        :total-count="accountListTotal" :page-size-options="pageSizeOptions" :custom-page-size-max="maxPageSize"
+        unit="个账号" :disabled="loading" />
+    </section>
+
+    <ModalShell
+      :open="showBatchLoginDrawer"
+      :keep-mounted="batchLoginMounted"
+      max-width="68rem"
+      :z-index="125"
+      align="start"
+      placement="end"
+      panel-class="flex h-[calc(100vh-32px)] max-h-[calc(100vh-32px)] flex-col"
+      @close="closeBatchLoginDrawer"
+    >
+      <ModalHeader
+        title="协议登录"
+        :subtitle="batchLoginBusy ? '关闭抽屉后继续处理，可随时查看进度。' : '粘贴账号后可逐行设置代理，登录成功再导入账号池。'"
+        @close="closeBatchLoginDrawer"
+      />
+      <div class="scrollbar-slim flex-1 overflow-y-auto p-4 sm:p-5">
+        <BatchLogin
+          v-if="batchLoginMounted"
+          :filter="batchLoginFilter"
+          @close="closeBatchLoginDrawer"
+          @imported="handleBatchLoginImported"
         />
       </div>
+    </ModalShell>
 
-      <ListPagination
-        v-model:page="currentPage"
-        v-model:page-size="pageSize"
-        :total-count="accountListTotal"
-        :page-size-options="pageSizeOptions"
-        unit="个账号"
-        :disabled="loading"
-      />
-    </PagePanel>
-
-    <PagePanel v-else class="space-y-5">
-      <MetricStrip
-        :items="grokMetricItems"
-        columns-class="grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
-        density="compact"
-      />
-      <SurfaceBox
-        v-if="grokRuntimeError"
-        tone="muted"
-        density="compact"
-        wrap
-      >
-        Grok 运行时数据暂不可用：{{ grokRuntimeError }}
-      </SurfaceBox>
-
-      <div class="accounts-toolbar">
-        <div class="accounts-toolbar-row accounts-toolbar-row-main">
-          <FilterToolbar class="accounts-toolbar-filters" :bordered="false">
-            <Input
-              :model-value="grokKeyword"
-              type="text"
-              placeholder="搜索 Grok 账号 ID / 邮箱 / 来源 / 状态"
-              block
-              root-class="min-w-[14rem] flex-1 md:max-w-sm"
-              @update:model-value="grokKeyword = $event.trim()"
-            />
-            <GroupedSelectMenu
-              v-model="grokStatusFilter"
-              :options="grokStatusFilterOptions"
-              placeholder="状态筛选"
-              selected-indicator="none"
-              aria-label="Grok 账号状态筛选"
-            />
-          </FilterToolbar>
-
-          <div class="accounts-toolbar-summary">
-            <AccountSelectionSummary
-              :all-selected="grokAllVisibleSelected"
-              :total-count="grokAccountListTotal"
-              :selected-count="grokSelectedCount"
-              :view-mode="grokViewMode"
-              @toggle-all="toggleSelectAllVisibleGrokAccounts"
-              @update:view-mode="setGrokViewMode"
-            />
-          </div>
-        </div>
-
-        <div class="accounts-toolbar-row accounts-toolbar-row-actions">
-          <FilterToolbar class="accounts-toolbar-group accounts-toolbar-group-ops" :bordered="false" gap="tight">
-            <Button
-              size="sm"
-              variant="outline"
-              :root-class="accountToolbarSecondaryClass"
-              :disabled="Boolean(grokOAuthRowAction.accountId)"
-              @click="showGrokOAuthAccess = true"
-            >
-              OAuth 接入 ({{ grokOAuthTotal }})
-            </Button>
-            <FloatingActionMenu
-              label="导出"
-              :items="grokExportMenuItems"
-              :disabled="grokExportBusy || grokAccountAllTotal === 0"
-              align="left"
-              :trigger-class="accountToolbarMenuClass"
-              @select="handleGrokExportAction"
-            />
-          </FilterToolbar>
-
-          <FilterToolbar class="accounts-toolbar-group accounts-toolbar-group-refresh" :bordered="false" gap="tight">
-            <Button
-              size="sm"
-              :variant="grokProbePollingEnabled ? 'outline' : 'primary'"
-              :root-class="accountToolbarButtonClass"
-              :disabled="grokProbePollingBusy"
-              :title="grokProbePollingEnabled ? '关闭 Grok 定时轮询' : '开启 Grok 定时轮询'"
-              @click="toggleGrokProbePolling"
-            >
-              <Icon
-                :icon="grokProbePollingBusy ? 'lucide:loader-circle' : grokProbePollingEnabled ? 'lucide:circle-pause' : 'lucide:circle-play'"
-                class="h-3.5 w-3.5"
-                :class="{ 'animate-spin': grokProbePollingBusy }"
-              />
-              {{ grokProbePollingBusy ? '更新中...' : grokProbePollingEnabled ? '关闭轮询' : '开启轮询' }}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              :root-class="accountToolbarSecondaryClass"
-              :disabled="grokLoading"
-              @click="loadGrokAccounts"
-            >
-              刷新列表
-            </Button>
-          </FilterToolbar>
-        </div>
-      </div>
-
-      <PageLoadingState
-        v-if="grokLoading && grokAccounts.length === 0"
-        title="正在加载 Grok 账号"
-        description="读取注册账号、登录态和分页状态。"
-      />
-
-      <TableShell v-else-if="grokViewMode === 'list'">
-        <table class="min-w-[1700px] w-full table-fixed text-left text-sm">
-          <thead class="text-xs font-medium text-muted-foreground">
-            <tr>
-              <th class="w-12 py-3 pr-4">
-                <Checkbox
-                  :model-value="grokAllVisibleSelected"
-                  @update:model-value="toggleSelectAllVisibleGrokAccounts"
-                />
-              </th>
-              <th class="w-[12rem] py-3 pr-5">账号 / TOKEN</th>
-              <th class="w-[5.5rem] py-3 pr-5">账号类型</th>
-              <th class="w-[5.5rem] py-3 pr-5">注册状态</th>
-              <th class="w-[8rem] py-3 pr-5">SSO 状态</th>
-              <th class="w-[11rem] py-3 pr-5">SSO 额度 A / F / E / H / C</th>
-              <th class="w-[8.5rem] py-3 pr-5">OAuth 状态</th>
-              <th class="w-[13rem] py-3 pr-5">OAuth 剩余 / 重置</th>
-              <th class="w-[7rem] py-3 pr-5">恢复时间</th>
-              <th class="w-[9rem] py-3 pr-5">成功 / 失败</th>
-              <th class="w-[8rem] py-3 pr-5">最近使用</th>
-              <th class="w-[16rem] py-3 text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody class="text-sm text-foreground">
-            <tr v-if="!grokLoading && grokAccounts.length === 0">
-              <td colspan="12" class="py-6">
-                <EmptyState
-                  plain
-                  title="暂无 Grok 账号"
-                  description="Grok 纯协议注册成功后，账号会自动进入这里。"
-                />
-              </td>
-            </tr>
-            <GrokAccountTableRow
-              v-for="item in grokAccounts"
-              :key="item.id"
-              :item="item"
-              :selected="isGrokAccountSelected(item.id)"
-              :runtime-available="grokRuntimeAvailable"
-              :busy="grokBatchBusy"
-              :syncing="grokSyncingAccountId === item.id"
-              :refreshing="grokRefreshingAccountId === item.id"
-              :testing="grokTestingAccountId === item.id"
-              :chatting="grokChattingAccountId === item.id"
-              :toggling="grokTogglingAccountId === item.id"
-              :deleting="grokRemovingAccountId === item.id"
-              :authorizing="grokAuthorizingAccountId === item.id"
-              :oauth-action="grokOAuthActionFor(item)"
-              @toggle-select="toggleGrokAccountSelection"
-              @credentials="openGrokLoginCredentials"
-              @sync="syncGrokAccount"
-              @refresh="refreshGrokAccount"
-              @test="testGrokAccount"
-              @chat="openGrokConversationTest"
-              @toggle-disabled="toggleGrokAccountDisabled"
-              @remove="removeGrokAccount"
-              @oauth-sync="syncGrokOAuthAccount"
-              @oauth-authorize="authorizeGrokOAuthAccount"
-              @oauth-refresh="refreshGrokOAuthAccount"
-              @oauth-toggle="toggleGrokOAuthAccount"
-              @oauth-remove="removeGrokOAuthAccount"
-            />
-          </tbody>
-        </table>
-      </TableShell>
-
-      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <div v-if="!grokLoading && grokAccounts.length === 0" class="col-span-full">
-          <EmptyState
-            plain
-            title="暂无 Grok 账号"
-            description="Grok 纯协议注册成功后，账号会自动进入这里。"
-          />
-        </div>
-
-        <GrokAccountGridCard
-          v-for="item in grokAccounts"
-          :key="`${item.id}-grok-card`"
-          :item="item"
-          :selected="isGrokAccountSelected(item.id)"
-          :runtime-available="grokRuntimeAvailable"
-          :busy="grokBatchBusy"
-          :syncing="grokSyncingAccountId === item.id"
-          :refreshing="grokRefreshingAccountId === item.id"
-          :testing="grokTestingAccountId === item.id"
-          :chatting="grokChattingAccountId === item.id"
-          :toggling="grokTogglingAccountId === item.id"
-          :deleting="grokRemovingAccountId === item.id"
-          :authorizing="grokAuthorizingAccountId === item.id"
-          :oauth-action="grokOAuthActionFor(item)"
-          @toggle-select="toggleGrokAccountSelection"
-          @credentials="openGrokLoginCredentials"
-          @sync="syncGrokAccount"
-          @refresh="refreshGrokAccount"
-          @test="testGrokAccount"
-          @chat="openGrokConversationTest"
-          @toggle-disabled="toggleGrokAccountDisabled"
-          @remove="removeGrokAccount"
-          @oauth-sync="syncGrokOAuthAccount"
-          @oauth-authorize="authorizeGrokOAuthAccount"
-          @oauth-refresh="refreshGrokOAuthAccount"
-          @oauth-toggle="toggleGrokOAuthAccount"
-          @oauth-remove="removeGrokOAuthAccount"
-        />
-      </div>
-
-      <ListPagination
-        v-model:page="grokCurrentPage"
-        v-model:page-size="grokPageSize"
-        :total-count="grokAccountListTotal"
-        :page-size-options="grokPageSizeOptions"
-        unit="个 Grok 账号"
-        :disabled="grokLoading"
-      />
-    </PagePanel>
-
-    <AccountBulkBar
-      v-if="activeAccountPlatform === 'gpt'"
-      :selected-count="selectedCount"
-      :busy="batchBusy"
-      :busy-label="batchActionLabel"
-      :items="batchMenuItems"
-      @select="handleBatchAction"
-      @clear="clearSelection"
-    />
-
-    <AccountBulkBar
-      v-if="activeAccountPlatform === 'grok'"
-      :selected-count="grokSelectedCount"
-      :busy="grokBatchBusy"
-      :busy-label="grokBatchActionLabel"
-      :items="grokBatchMenuItems"
-      @select="runGrokBulkAction"
-      @clear="clearGrokSelection"
-    />
-
-    <GrokLoginCredentialsModal
-      :open="Boolean(grokCredentialsAccount)"
-      :account="grokCredentialsAccount"
-      @close="grokCredentialsAccount = null"
-    />
-
-    <GrokAccountConversationTestModal
-      :open="Boolean(grokConversationAccount)"
-      :account="grokConversationAccount"
-      @close="closeGrokConversationTest"
-      @running="setGrokConversationRunning"
-    />
-
-    <GrokOAuthAccountsPanel
-      ref="grokOAuthPanelRef"
-      :open="activeAccountPlatform === 'grok' && showGrokOAuthAccess"
-      @close="showGrokOAuthAccess = false"
-      @changed="handleGrokOAuthChanged"
-    />
-
-    <ModalShell :open="activeAccountPlatform === 'gpt' && showModal" max-width="44rem" :z-index="120">
+    <ModalShell :open="showModal" max-width="44rem" :z-index="120">
             <ModalHeader :title="editingId ? '编辑账号' : '添加账号'" :bordered="false" compact @close="closeModal" />
 
             <ModalBody density="compact" class="space-y-3">
@@ -485,7 +123,7 @@
                       <span class="ui-field-label">状态</span>
                       <GroupedSelectMenu
                         v-model="form.status"
-                        :options="accountStatusOptions"
+                        :options="[...accountStatusOptions]"
                         placeholder="状态"
                         selected-indicator="none"
                         aria-label="账号状态"
@@ -509,7 +147,7 @@
                 </FormSection>
 
                 <FormSection title="调度属性" surface="plain">
-                  <div class="grid grid-cols-1 gap-2 md:grid-cols-3">
+                  <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
                     <label class="text-xs">
                       <span class="ui-field-label">来源</span>
                       <Input
@@ -517,16 +155,6 @@
                         block
                         placeholder="web / oauth_login / codex"
                         @update:model-value="form.source_type = $event.trim()"
-                      />
-                    </label>
-                    <label class="text-xs">
-                      <span class="ui-field-label">图片额度</span>
-                      <Input
-                        :model-value="form.quota"
-                        type="number"
-                        block
-                        placeholder="留空表示未知"
-                        @update:model-value="form.quota = $event.trim()"
                       />
                     </label>
                     <label class="text-xs">
@@ -540,17 +168,17 @@
                         block
                       />
                     </label>
-                    <div class="space-y-2 text-xs md:col-span-3">
+                    <div class="space-y-2 text-xs md:col-span-2">
                       <div class="grid grid-cols-1 gap-2 md:grid-cols-[11rem_minmax(0,1fr)]">
                         <label>
                           <span class="ui-field-label">代理模式</span>
                           <GroupedSelectMenu
                             :model-value="proxyMode"
-                            :options="accountProxyModeOptions"
+                            :options="[...accountProxyModeOptions]"
                             aria-label="代理模式"
                             selected-indicator="none"
                             block
-                            @update:model-value="setProxyMode"
+                            @update:model-value="setProxyMode(String($event))"
                           />
                         </label>
 
@@ -563,7 +191,7 @@
                             aria-label="代理组"
                             selected-indicator="none"
                             block
-                            @update:model-value="selectProxyGroup"
+                            @update:model-value="selectProxyGroup(String($event))"
                           />
                         </label>
 
@@ -573,7 +201,7 @@
                             :model-value="customProxyInput"
                             block
                             root-class="font-mono"
-                            placeholder="http://127.0.0.1:7890"
+                            :placeholder="SOCKS5_PLACEHOLDER"
                             @update:model-value="setCustomProxyInput"
                           />
                         </label>
@@ -615,6 +243,19 @@
                     </div>
                   </div>
                 </FormSection>
+                <FormSection title="登录网络记录" surface="plain">
+                  <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    <label class="text-xs">
+                      <span class="ui-field-label">登录出口 IP</span>
+                      <Input v-model="form.login_ip" block placeholder="IPv4 或 IPv6 地址" />
+                    </label>
+                    <label class="text-xs">
+                      <span class="ui-field-label">登录时的 SOCKS5</span>
+                      <Input v-model="form.login_socks5" block placeholder="主机:端口" />
+                    </label>
+                  </div>
+                  <span class="text-xs text-muted-foreground">仅用于记录，留空表示未知。请勿填写代理用户名和密码。</span>
+                </FormSection>
             </ModalBody>
 
             <ModalFooter :bordered="false">
@@ -624,7 +265,7 @@
             </ModalFooter>
     </ModalShell>
 
-    <ModalShell :open="activeAccountPlatform === 'gpt' && showAccountGroupsModal" max-width="58rem" :z-index="130">
+    <ModalShell :open="showAccountGroupsModal" max-width="58rem" :z-index="130">
             <ModalHeader
               title="账号组管理"
               subtitle="先创建账号组，再在账号列表勾选账号批量绑定。"
@@ -655,11 +296,11 @@
                       <span class="ui-field-label">默认出口</span>
                       <GroupedSelectMenu
                         :model-value="accountGroupProxyMode"
-                        :options="accountProxyModeOptions"
+                        :options="[...accountProxyModeOptions]"
                         aria-label="账号组默认代理模式"
                         selected-indicator="none"
                         block
-                        @update:model-value="setAccountGroupProxyMode"
+                        @update:model-value="setAccountGroupProxyMode(String($event))"
                       />
                     </label>
 
@@ -672,7 +313,7 @@
                         aria-label="账号组默认代理组"
                         selected-indicator="none"
                         block
-                        @update:model-value="selectAccountGroupProxyGroup"
+                        @update:model-value="selectAccountGroupProxyGroup(String($event))"
                       />
                     </label>
 
@@ -682,7 +323,7 @@
                         :model-value="accountGroupCustomProxyInput"
                         block
                         root-class="font-mono"
-                        placeholder="http://127.0.0.1:7890"
+                        :placeholder="SOCKS5_PLACEHOLDER"
                         @update:model-value="setAccountGroupCustomProxyInput"
                       />
                     </label>
@@ -762,8 +403,8 @@
             </div>
     </ModalShell>
 
-    <ModalShell :open="activeAccountPlatform === 'gpt' && showImportModal" max-width="58rem" :z-index="120">
-            <ModalHeader title="导入账号" :close-disabled="importModalBusy" compact @close="closeImportModal" />
+    <ModalShell :open="showImportModal" max-width="58rem" :z-index="120">
+            <ModalHeader title="导入账号" :close-disabled="importBusy" compact @close="closeImportModal" />
 
             <div class="grid grid-cols-1 gap-0 md:grid-cols-[15rem_1fr]">
               <div class="border-b border-border bg-muted/20 p-3 md:border-b-0 md:border-r">
@@ -774,7 +415,7 @@
                     type="button"
                     class="w-full rounded-xl px-3 py-2 text-left text-sm transition-colors"
                     :class="importMode === option.value ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'"
-                    :disabled="importModalBusy"
+                    :disabled="importBusy"
                     @click="setImportMode(option.value)"
                   >
                     {{ option.label }}
@@ -875,41 +516,13 @@
                     </Button>
                   </div>
                 </div>
-
-                <div v-else-if="importMode === 'cpa_json'" class="space-y-3">
-                  <ImportModePanel
-                    title="导入 CPA JSON 文件"
-                    description="支持一次多选多个本地 JSON 文件，逐个读取对象里的 access_token 后导入。"
-                  />
-                  <StateBlock dashed compact>
-                    <Button size="sm" variant="outline" :disabled="importBusy" @click="openCPAFileDialog">
-                      选择 CPA JSON 文件
-                    </Button>
-                  </StateBlock>
-                </div>
-
-                <div v-else-if="importMode === 'remote_cpa'" class="space-y-3">
-                  <RemoteAccountImportPanel
-                    mode="cpa"
-                    @busy-change="remoteImportBusy = $event"
-                    @imported="handleRemoteImportDone"
-                  />
-                </div>
-
-                <div v-else-if="importMode === 'sub2api'" class="space-y-3">
-                  <RemoteAccountImportPanel
-                    mode="sub2api"
-                    @busy-change="remoteImportBusy = $event"
-                    @imported="handleRemoteImportDone"
-                  />
-                </div>
               </div>
             </div>
     </ModalShell>
 
-    <ModalShell :open="activeAccountPlatform === 'gpt' && showRefreshProgress" max-width="34rem" :z-index="140">
+    <ModalShell :open="showRefreshProgress" max-width="34rem" :z-index="140">
           <ModalHeader
-            :title="refreshProgressTitle || '刷新账号信息和额度'"
+            :title="refreshProgressTitle || '刷新账号信息'"
             :close-disabled="batchBusy && !refreshProgress?.done"
             compact
             @close="closeRefreshProgress"
@@ -940,19 +553,124 @@
           </div>
     </ModalShell>
 
+    <ModalShell :open="Boolean(rechargeResult)" max-width="40rem" :z-index="150" close-on-backdrop @close="closeRechargeModal">
+      <ModalHeader title="充值时间" :subtitle="`${rechargeAccount} · 仅统计已支付账单，时间按北京时间显示。`" compact
+        @close="closeRechargeModal" />
+      <ModalBody density="compact" class="space-y-4">
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <SurfaceBox v-for="section in rechargeSections" :key="section.key" tone="muted" density="compact">
+            <p class="text-xs text-muted-foreground">{{ section.label }}</p>
+            <template v-if="section.record">
+              <p class="mt-2 font-medium text-foreground">{{ section.record.product }}</p>
+              <p class="mt-1 text-sm tabular-nums text-foreground">{{ formatRechargeTime(section.record.paid_at) }}</p>
+              <p v-if="section.record.amount_text" class="mt-2 text-sm text-muted-foreground">
+                支付金额：{{ section.record.amount_text }}
+              </p>
+            </template>
+            <p v-else class="mt-3 text-sm text-muted-foreground">暂未查到已支付记录</p>
+          </SurfaceBox>
+        </div>
+        <p v-if="rechargeResult" class="text-xs text-muted-foreground">
+          查询时间：{{ formatRechargeTime(rechargeResult.checked_at) }}
+        </p>
+      </ModalBody>
+      <ModalFooter :bordered="false">
+        <Button size="sm" variant="primary" @click="closeRechargeModal">关闭</Button>
+      </ModalFooter>
+    </ModalShell>
+
+    <ModalShell
+      :open="Boolean(headlessLoginAccount)"
+      max-width="38rem"
+      :z-index="150"
+      close-on-backdrop
+      @close="closeHeadlessLogin"
+    >
+      <ModalHeader
+        :title="headlessEnableAuto ? '无头登录并开启自动提取' : '无头登录并提取 Key'"
+        :subtitle="`${headlessLoginAccount?.email || ''} · 全程使用协议请求，不打开浏览器。`"
+        :close-disabled="Boolean(apiKeyBusyId)"
+        compact
+        @close="closeHeadlessLogin"
+      />
+      <ModalBody density="compact" class="space-y-4">
+        <SurfaceBox tone="muted" density="compact" wrap>
+          登录信息仅用于本次获取 Platform 授权，不会保存。成功后自动更新当前账号并提取 API Key{{ headlessEnableAuto ? '，然后开启每 6 小时自动提取' : '' }}。
+        </SurfaceBox>
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <label class="block text-xs">
+            <span class="ui-field-label">账号密码</span>
+            <Input v-model="headlessLoginForm.password" block type="password" autocomplete="off"
+              placeholder="密码和收码 API 至少填写一个" :disabled="Boolean(apiKeyBusyId)" />
+          </label>
+          <label class="block text-xs">
+            <span class="ui-field-label">TOTP 密钥（可选）</span>
+            <Input v-model.trim="headlessLoginForm.totp_secret" block type="password" autocomplete="off"
+              placeholder="需要身份验证器时填写" :disabled="Boolean(apiKeyBusyId)" />
+          </label>
+          <label class="block text-xs md:col-span-2">
+            <span class="ui-field-label">收码 API（可选）</span>
+            <Input v-model.trim="headlessLoginForm.otp_url" block type="password" autocomplete="off"
+              placeholder="无密码登录或需要邮箱验证码时填写" :disabled="Boolean(apiKeyBusyId)" />
+          </label>
+          <label class="block text-xs md:col-span-2">
+            <span class="ui-field-label">登录代理（可选）</span>
+            <Input v-model.trim="headlessLoginForm.proxy" block autocomplete="off"
+              :placeholder="SOCKS5_PLACEHOLDER" :disabled="Boolean(apiKeyBusyId)" />
+            <span class="mt-1 block text-muted-foreground">支持 HTTP、SOCKS5；建议使用该账号上次登录的网络。</span>
+          </label>
+        </div>
+      </ModalBody>
+      <ModalFooter :bordered="false">
+        <Button size="sm" variant="outline" :disabled="Boolean(apiKeyBusyId)" @click="closeHeadlessLogin">取消</Button>
+        <Button size="sm" variant="primary"
+          :disabled="Boolean(apiKeyBusyId) || (!headlessLoginForm.password.trim() && !headlessLoginForm.otp_url.trim())"
+          @click="startHeadlessLogin">
+          {{ apiKeyBusyId ? '正在无头登录并提取…' : headlessEnableAuto ? '登录并开启自动提取' : '开始登录并提取' }}
+        </Button>
+      </ModalFooter>
+    </ModalShell>
+
+    <ModalShell
+      :open="Boolean(createdAPIKey)"
+      max-width="42rem"
+      :z-index="150"
+      close-on-backdrop
+      @close="closeCreatedAPIKeyModal"
+    >
+      <ModalHeader
+        title="API Key 创建成功"
+        :subtitle="`${createdAPIKeyAccount} · 完整密钥只在本次显示，请立即复制保存。`"
+        compact
+        @close="closeCreatedAPIKeyModal"
+      />
+      <ModalBody density="compact" class="space-y-4">
+        <textarea
+          :value="createdAPIKey"
+          readonly
+          aria-label="完整 OpenAI API Key"
+          class="min-h-28 w-full resize-none rounded-lg border border-border bg-muted/30 p-3 font-mono text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          @focus="($event.target as HTMLTextAreaElement).select()"
+        />
+        <SurfaceBox v-if="createdAPIKeyWarning" tone="muted" density="compact" wrap>
+          Key 已保存，但余额刷新失败：{{ createdAPIKeyWarning }}
+        </SurfaceBox>
+      </ModalBody>
+      <ModalFooter :bordered="false">
+        <Button size="sm" variant="outline" @click="closeCreatedAPIKeyModal">我已保存</Button>
+        <Button size="sm" variant="primary" @click="copyCreatedAPIKey">复制完整 Key</Button>
+      </ModalFooter>
+    </ModalShell>
+
     <input ref="manualTokenFileInputRef" type="file" accept=".txt,text/plain" class="hidden" @change="handleManualTokenFileChange" />
-    <input ref="cpaFileInputRef" type="file" accept=".json,application/json" multiple class="hidden" @change="handleCPAFileChange" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Button, Checkbox, EmptyState, Input } from 'nanocat-ui'
+import { Button, Checkbox, Input } from 'nanocat-ui'
 import AccountBulkBar from '@/components/ai/AccountBulkBar.vue'
-import AccountSelectionSummary from '@/components/ai/AccountSelectionSummary.vue'
-import ConsoleSegmentedTabs from '@/components/ai/ConsoleSegmentedTabs.vue'
-import FilterToolbar from '@/components/ai/FilterToolbar.vue'
 import FloatingActionMenu from '@/components/ai/FloatingActionMenu.vue'
 import FormSection from '@/components/ai/FormSection.vue'
 import ImportModePanel from '@/components/ai/ImportModePanel.vue'
@@ -964,50 +682,54 @@ import ModalFooter from '@/components/ai/ModalFooter.vue'
 import ModalHeader from '@/components/ai/ModalHeader.vue'
 import ModalShell from '@/components/ai/ModalShell.vue'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
-import PagePanel from '@/components/ai/PagePanel.vue'
 import ProgressBar from '@/components/ai/ProgressBar.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
-import TableShell from '@/components/ai/TableShell.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
-import type { Account } from '@/api/accounts'
-import type { GrokOAuthAccount } from '@/api/grokOAuthAccounts'
-import {
-  grokAccountsApi,
-  type GrokAccount,
-  type GrokQuotaMode,
-} from '@/api/grokAccounts'
-import AccountGridCard from './accounts/AccountGridCard.vue'
-import AccountTableRow from './accounts/AccountTableRow.vue'
-import GrokAccountConversationTestModal from './accounts/GrokAccountConversationTestModal.vue'
-import GrokAccountGridCard from './accounts/GrokAccountGridCard.vue'
-import GrokAccountTableRow from './accounts/GrokAccountTableRow.vue'
-import GrokLoginCredentialsModal from './accounts/GrokLoginCredentialsModal.vue'
-import GrokOAuthAccountsPanel from './accounts/GrokOAuthAccountsPanel.vue'
+import { accountsApi, type Account, type OpenAIHeadlessLoginCredentials, type RechargeInfo } from '@/api/accounts'
+import AccountResults from './accounts/AccountResults.vue'
+import AccountIcon from './accounts/AccountIcon.vue'
+import AccountManageMenu from './accounts/AccountManageMenu.vue'
+import BatchLogin from './BatchLogin.vue'
+import LoginProgress from './accounts/LoginProgress.vue'
+import { useBatchLoginStore } from '@/stores/batchLogin'
+import { storeToRefs } from 'pinia'
+import './accounts/accounts.css'
 import { useAccountsPage } from './accounts/useAccountsPage'
 import { useAccountActionMenuRuntime } from './accounts/accountActionMenuRuntime'
-import { useGrokAccountsPage } from './accounts/useGrokAccountsPage'
-import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/lib/errorMessage'
+import { SOCKS5_PLACEHOLDER } from '@/lib/proxyDisplay'
 import {
   accountGroupLabel as buildAccountGroupLabel,
   accountGroupNameMap as buildAccountGroupNameMap,
-  accountProxyText,
-  accountStatusDetailText as buildAccountStatusDetailText,
   buildAccountGroupRows,
   buildAccountProgressMetricItems,
 } from './accounts/viewUtils'
 
 defineOptions({ name: 'Accounts' })
 
-const RemoteAccountImportPanel = defineAsyncComponent(() => import('@/components/ai/RemoteAccountImportPanel.vue'))
-const confirmDialog = useConfirmDialog()
 const toast = useToast()
-
+const apiKeyBusyId = ref('')
+const apiKeyAutoBusyId = ref('')
+const rechargeBusyId = ref('')
+const rechargeResult = ref<RechargeInfo | null>(null)
+const rechargeAccount = ref('')
+const createdAPIKey = ref('')
+const createdAPIKeyAccount = ref('')
+const createdAPIKeyWarning = ref('')
+const headlessLoginAccount = ref<Account | null>(null)
+const headlessEnableAuto = ref(false)
+const headlessLoginForm = ref<OpenAIHeadlessLoginCredentials>({
+  password: '',
+  totp_secret: '',
+  otp_url: '',
+  proxy: '',
+})
 const {
   loading,
+  listError,
   saving,
   showModal,
   keyword,
@@ -1016,7 +738,6 @@ const {
   statusFilterOptions,
   groupFilterOptions,
   editingId,
-  accounts,
   accountListTotal,
   accountAllTotal,
   selectedCount,
@@ -1024,13 +745,11 @@ const {
   currentPage,
   pageSize,
   pageSizeOptions,
+  maxPageSize,
   batchBusy,
   batchActionLabel,
   viewMode,
-  refreshingAccountId,
-  resettingAccountId,
   importBusy,
-  exportBusy,
   showImportModal,
   importMode,
   importModeOptions,
@@ -1074,7 +793,6 @@ const {
   bulkStopRequested,
   accountStatusOptions,
   form,
-  filteredAccounts,
   pagedAccounts,
   loadData,
   loadAccountGroups,
@@ -1089,7 +807,6 @@ const {
   testAccountProxy,
   openAccountGroupsModal,
   closeAccountGroupsModal,
-  resetAccountGroupForm,
   editAccountGroup,
   saveAccountGroup,
   deleteAccountGroup,
@@ -1106,376 +823,65 @@ const {
   openOAuthAuthorizeUrl,
   copyOAuthAuthorizeUrl,
   finishOAuthLogin,
-  importLocalCPAFiles,
   refreshAllAccounts,
   requestStopRefreshProgress,
   closeRefreshProgress,
   copyAccountToken,
-  extractSelectedCheckout,
-  copyFinalCheckoutLink,
-  openFinalCheckoutLink,
   openCreateModal,
   openEditModal,
   closeModal,
   saveAccount,
-  toggleEnabled,
-  refreshToken,
-  resetAccountState,
-  removeAccount,
   runBulkAction,
   bindSelectedAccountsToGroup,
-  exportAccounts,
 } = useAccountsPage()
 
-const {
-  loading: grokLoading,
-  keyword: grokKeyword,
-  statusFilter: grokStatusFilter,
-  statusFilterOptions: grokStatusFilterOptions,
-  accounts: grokAccounts,
-  summary: grokSummary,
-  runtimeAvailable: grokRuntimeAvailable,
-  runtimeError: grokRuntimeError,
-  probePollingEnabled: grokProbePollingEnabled,
-  probePollingBusy: grokProbePollingBusy,
-  toggleProbePolling: toggleGrokProbePolling,
-  accountListTotal: grokAccountListTotal,
-  accountAllTotal: grokAccountAllTotal,
-  currentPage: grokCurrentPage,
-  pageSize: grokPageSize,
-  pageSizeOptions: grokPageSizeOptions,
-  viewMode: grokViewMode,
-  selectedCount: grokSelectedCount,
-  allVisibleSelected: grokAllVisibleSelected,
-  isSelected: isGrokAccountSelected,
-  toggleSelect: toggleGrokAccountSelection,
-  toggleSelectAllVisible: toggleSelectAllVisibleGrokAccounts,
-  clearSelection: clearGrokSelection,
-  batchBusy: grokBatchBusy,
-  batchActionLabel: grokBatchActionLabel,
-  authorizingAccountId: grokAuthorizingAccountId,
-  authorizeOAuth: authorizeGrokOAuth,
-  syncingAccountId: grokSyncingAccountId,
-  syncAccounts: syncGrokAccounts,
-  refreshingAccountId: grokRefreshingAccountId,
-  refreshRuntime: refreshGrokRuntime,
-  testingAccountId: grokTestingAccountId,
-  testAccountValidity: testGrokAccountValidity,
-  togglingAccountId: grokTogglingAccountId,
-  setRuntimeDisabled: setGrokRuntimeDisabled,
-  removingAccountId: grokRemovingAccountId,
-  exportBusy: grokExportBusy,
-  setViewMode: setGrokViewMode,
-  loadData: loadGrokAccounts,
-  removeAccount: removeGrokAccount,
-  runBulkAction: runGrokBulkAction,
-  exportAccounts: exportGrokAccounts,
-} = useGrokAccountsPage()
-
-type AccountPlatformView = 'gpt' | 'grok'
-
-const route = useRoute()
 const router = useRouter()
-
-function accountPlatformFromQuery(value: unknown): AccountPlatformView {
-  return String(value || '').trim().toLowerCase() === 'grok' ? 'grok' : 'gpt'
+const route = useRoute()
+const showBatchLoginDrawer = ref(false)
+const batchLoginStore = useBatchLoginStore()
+const { busy: batchLoginBusy } = storeToRefs(batchLoginStore)
+const batchLoginMounted = ref(false)
+const batchLoginFilter = ref('all')
+function viewLoginProgress(filter: string) {
+  batchLoginFilter.value = filter
+  openBatchLoginDrawer()
 }
 
-const activeAccountPlatform = ref<AccountPlatformView>(accountPlatformFromQuery(route.query.platform))
-const grokCredentialsAccount = ref<GrokAccount | null>(null)
-const grokConversationAccount = ref<GrokAccount | null>(null)
-const grokChattingAccountId = ref('')
-type GrokOAuthPanelRef = {
-  refreshAccount: (id: string) => Promise<void>
-  syncModels: (id: string) => Promise<void>
-  setDisabled: (account: GrokOAuthAccount) => Promise<void>
-  removeAccount: (id: string) => Promise<void>
+function openBatchLoginDrawer() {
+  batchLoginMounted.value = true
+  showBatchLoginDrawer.value = true
 }
-type GrokOAuthRowAction = 'sync' | 'refresh' | 'toggle' | 'remove'
-const grokOAuthPanelRef = ref<GrokOAuthPanelRef | null>(null)
-const showGrokOAuthAccess = ref(false)
-const grokOAuthRowAction = reactive<{ accountId: string; action: GrokOAuthRowAction | '' }>({
-  accountId: '',
-  action: '',
+
+function closeBatchLoginDrawer() {
+  showBatchLoginDrawer.value = false
+  if (route.query.drawer === 'protocol-login') {
+    const query = { ...route.query }
+    delete query.drawer
+    void router.replace({ query })
+  }
+}
+
+function handleBatchLoginImported() {
+  void loadData({ silentErrorToast: true })
+}
+
+function handleBatchLoginEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && showBatchLoginDrawer.value) {
+    closeBatchLoginDrawer()
+  }
+}
+
+watch(() => route.query.drawer, (drawer) => {
+  if (drawer === 'protocol-login') openBatchLoginDrawer()
+}, { immediate: true })
+
+onMounted(() => {
+  window.addEventListener('keydown', handleBatchLoginEscape)
+  void batchLoginStore.sync(true)
 })
-const accountPlatformOptions = computed(() => [
-  { value: 'gpt', label: `GPT (${accountAllTotal.value})` },
-  { value: 'grok', label: `Grok (${grokAccountAllTotal.value})` },
-])
-
-const grokExportMenuItems = computed(() => [
-  {
-    key: 'selected',
-    label: `导出选中${grokSelectedCount.value ? ` (${grokSelectedCount.value})` : ''}`,
-    disabled: grokSelectedCount.value === 0,
-    children: [
-      { key: 'selected_sub2api', label: 'Sub2API 格式 (.json)' },
-      { key: 'selected_cpa', label: 'CPA 格式 (.zip)' },
-    ],
-  },
-  {
-    key: 'all',
-    label: '导出全部',
-    disabled: grokAccountAllTotal.value === 0,
-    dividerBefore: true,
-    children: [
-      { key: 'all_sub2api', label: 'Sub2API 格式 (.json)' },
-      { key: 'all_cpa', label: 'CPA 格式 (.zip)' },
-    ],
-  },
-])
-
-const grokBatchMenuItems = computed(() => [
-  { key: 'authorize', label: 'OAuth 授权' },
-  { key: 'sync', label: '加入运行池', disabled: !grokRuntimeAvailable.value },
-  { key: 'refresh', label: '刷新状态和额度', disabled: !grokRuntimeAvailable.value },
-  { key: 'disable', label: '禁用选中', disabled: !grokRuntimeAvailable.value },
-  { key: 'enable', label: '恢复选中', disabled: !grokRuntimeAvailable.value },
-  { key: 'delete', label: '删除选中', danger: true },
-])
-
-const grokQuotaMetricLabels: Record<GrokQuotaMode, string> = {
-  auto: 'Auto 余额',
-  fast: 'Fast 余额',
-  expert: 'Expert 余额',
-  heavy: 'Heavy 余额',
-  console: 'Console 余额',
-}
-
-function safeMetricNumber(value: unknown): number {
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0
-}
-
-function optionalMetricNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : null
-}
-
-const grokMetricItems = computed(() => {
-  const summary = grokSummary.value || {}
-  const syncedCount = optionalMetricNumber(summary.synced)
-  const items: Array<{
-    key: string
-    label: string
-    value: string | number
-    meta?: string
-    valueClass?: string
-  }> = [{
-    key: 'registration-total',
-    label: '注册总数',
-    value: safeMetricNumber(summary.total ?? grokAccountAllTotal.value),
-    meta: grokRuntimeAvailable.value
-      ? (syncedCount === null ? '运行时已就绪' : `已加入 ${syncedCount}`)
-      : '运行状态未连接',
-  }]
-
-  const runtimeTotal = safeMetricNumber(summary.runtime_total)
-  const oauthTotal = safeMetricNumber(summary.oauth_total)
-  const oauthLinked = safeMetricNumber(summary.oauth_linked)
-  items.push({
-    key: 'oauth-total',
-    label: 'OAuth 已授权',
-    value: oauthLinked,
-    meta: `OAuth 凭据 ${oauthTotal}`,
-    valueClass: 'text-emerald-600',
-  })
-
-  const oauthStatus = summary.oauth_status || {}
-  const oauthMetrics = [
-    { key: 'oauth-normal', label: 'OAuth 正常', value: optionalMetricNumber(oauthStatus.normal), valueClass: 'text-emerald-600' },
-    { key: 'oauth-limited', label: 'OAuth 限流', value: optionalMetricNumber(oauthStatus.limited), valueClass: 'text-amber-600' },
-    { key: 'oauth-no-quota', label: '无额度/无订阅', value: optionalMetricNumber(oauthStatus.no_quota), valueClass: 'text-amber-600' },
-    { key: 'oauth-expired', label: 'OAuth 过期', value: optionalMetricNumber(oauthStatus.expired), valueClass: 'text-rose-600' },
-    { key: 'oauth-invalid', label: 'OAuth 失效', value: optionalMetricNumber(oauthStatus.invalid), valueClass: 'text-rose-600' },
-    { key: 'oauth-unknown', label: 'OAuth 未确认', value: optionalMetricNumber(oauthStatus.unknown), valueClass: 'text-amber-600' },
-    { key: 'oauth-unauthorized', label: 'OAuth 未授权', value: optionalMetricNumber(oauthStatus.unauthorized), valueClass: 'text-muted-foreground' },
-    { key: 'oauth-denied', label: 'OAuth 拒绝', value: optionalMetricNumber(oauthStatus.denied), valueClass: 'text-rose-600' },
-  ]
-  for (const metric of oauthMetrics) {
-    if (metric.value === null) continue
-    items.push({ ...metric, value: metric.value })
-  }
-
-  if (!grokRuntimeAvailable.value || runtimeTotal <= 0) {
-    items.push({
-      key: 'runtime-connection',
-      label: 'Grok 运行时',
-      value: grokRuntimeAvailable.value ? '已连接' : '不可用',
-      meta: grokRuntimeAvailable.value ? '尚无已加入运行账号' : (grokRuntimeError.value || '请检查运行时状态'),
-      valueClass: grokRuntimeAvailable.value ? 'text-emerald-600' : 'text-amber-600',
-    })
-    return items
-  }
-
-  const runtimeMetrics = [
-    { key: 'calls-total', label: '调用总数', value: optionalMetricNumber(summary.calls_total), valueClass: '' },
-  ]
-  for (const metric of runtimeMetrics) {
-    if (metric.value === null) continue
-    items.push({ ...metric, value: metric.value })
-  }
-
-  const quota = summary.quota || {}
-  for (const mode of Object.keys(grokQuotaMetricLabels) as GrokQuotaMode[]) {
-    const value = optionalMetricNumber(quota[mode])
-    if (value === null) continue
-    items.push({ key: `quota-${mode}`, label: grokQuotaMetricLabels[mode], value })
-  }
-  return items
-})
-
-const grokOAuthTotal = computed(() => safeMetricNumber(grokSummary.value?.oauth_total))
-
-function applyActiveAccountPlatform(value: AccountPlatformView) {
-  activeAccountPlatform.value = value
-  if (value !== 'grok') grokCredentialsAccount.value = null
-  if (value !== 'grok') showGrokOAuthAccess.value = false
-  if (value !== 'grok' && !grokChattingAccountId.value) grokConversationAccount.value = null
-  if (value === 'grok' && !grokLoading.value && grokAccounts.value.length === 0) {
-    void loadGrokAccounts({ silentErrorToast: true })
-  }
-}
-
-function setActiveAccountPlatform(value: string) {
-  if (value !== 'gpt' && value !== 'grok') return
-  applyActiveAccountPlatform(value)
-
-  const current = accountPlatformFromQuery(route.query.platform)
-  if (current === value) return
-  const query = { ...route.query }
-  if (value === 'grok') query.platform = 'grok'
-  else delete query.platform
-  void router.replace({ name: 'accounts', query })
-}
-
-watch(
-  () => route.query.platform,
-  (value) => {
-    const platform = accountPlatformFromQuery(value)
-    if (platform !== activeAccountPlatform.value) applyActiveAccountPlatform(platform)
-  },
-)
-
-async function handleGrokExportAction(action: string) {
-  const match = action.match(/^(selected|all)_(sub2api|cpa)$/)
-  if (!match) return
-  await exportGrokAccounts(
-    match[1] as 'selected' | 'all',
-    match[2] as 'sub2api' | 'cpa',
-  )
-}
-
-async function syncGrokAccount(item: GrokAccount) {
-  await syncGrokAccounts([item.id])
-}
-
-async function refreshGrokAccount(item: GrokAccount) {
-  await refreshGrokRuntime([item.id])
-}
-
-async function testGrokAccount(item: GrokAccount) {
-  await testGrokAccountValidity(item)
-}
-
-function openGrokConversationTest(item: GrokAccount) {
-  if (!item.has_sso || grokChattingAccountId.value) return
-  grokConversationAccount.value = item
-}
-
-function closeGrokConversationTest() {
-  if (grokChattingAccountId.value) return
-  grokConversationAccount.value = null
-}
-
-function setGrokConversationRunning(accountId: string, running: boolean) {
-  if (running) {
-    grokChattingAccountId.value = accountId
-    return
-  }
-  if (grokChattingAccountId.value !== accountId) return
-  grokChattingAccountId.value = ''
-  void loadGrokAccounts({ silentErrorToast: true }).then(() => {
-    const refreshed = grokAccounts.value.find((item) => item.id === accountId)
-    if (refreshed && grokConversationAccount.value?.id === accountId) {
-      grokConversationAccount.value = refreshed
-    }
-  })
-}
-
-async function toggleGrokAccountDisabled(item: GrokAccount) {
-  const disabled = String(item.runtime_status || '').toLowerCase() !== 'disabled'
-  await setGrokRuntimeDisabled([item.id], disabled)
-}
-
-function authorizeGrokOAuthAccount(item: GrokAccount) {
-  return authorizeGrokOAuth([item.id])
-}
-
-function grokOAuthActionFor(item: GrokAccount) {
-  if (!grokOAuthRowAction.accountId) return ''
-  return grokOAuthRowAction.accountId === item.id ? grokOAuthRowAction.action : 'busy'
-}
-
-async function runGrokOAuthAccountAction(item: GrokAccount, action: GrokOAuthRowAction) {
-  const oauth = item.oauth
-  const panel = grokOAuthPanelRef.value
-  if (!oauth || !panel || grokOAuthRowAction.accountId) return
-  grokOAuthRowAction.accountId = item.id
-  grokOAuthRowAction.action = action
-  try {
-    if (action === 'sync') await panel.syncModels(oauth.id)
-    if (action === 'refresh') await panel.refreshAccount(oauth.id)
-    if (action === 'toggle') await panel.setDisabled(oauth)
-    if (action === 'remove') await panel.removeAccount(oauth.id)
-  } finally {
-    grokOAuthRowAction.accountId = ''
-    grokOAuthRowAction.action = ''
-  }
-}
-
-function syncGrokOAuthAccount(item: GrokAccount) {
-  return runGrokOAuthAccountAction(item, 'sync')
-}
-
-function refreshGrokOAuthAccount(item: GrokAccount) {
-  return runGrokOAuthAccountAction(item, 'refresh')
-}
-
-function toggleGrokOAuthAccount(item: GrokAccount) {
-  return runGrokOAuthAccountAction(item, 'toggle')
-}
-
-async function removeGrokOAuthAccount(item: GrokAccount) {
-  if (!item.oauth) return
-  const confirmed = await confirmDialog.ask({
-    title: '移除 OAuth',
-    message: `将移除 ${item.email || item.id} 的 OAuth 凭据，注册账号和 SSO 登录态会保留。是否继续？`,
-    confirmText: '移除 OAuth',
-    cancelText: '取消',
-  })
-  if (confirmed) await runGrokOAuthAccountAction(item, 'remove')
-}
-
-function handleGrokOAuthChanged() {
-  void loadGrokAccounts({ silentErrorToast: true, silentLoading: true })
-}
-
-function openGrokLoginCredentials(item: GrokAccount) {
-  if (!item.has_password) return
-  grokCredentialsAccount.value = item
-}
+onBeforeUnmount(() => window.removeEventListener('keydown', handleBatchLoginEscape))
 
 const manualTokenFileInputRef = ref<HTMLInputElement | null>(null)
-const cpaFileInputRef = ref<HTMLInputElement | null>(null)
-const remoteImportBusy = ref(false)
-const accountToolbarMenuClass = 'shrink-0 whitespace-nowrap'
-const accountToolbarButtonClass = 'shrink-0 whitespace-nowrap justify-between gap-2'
-const accountStatusDetailCardClass = 'w-72 account-status-detail-card'
-const accountToolbarSecondaryClass = `${accountToolbarButtonClass} text-muted-foreground`
-const importModalBusy = computed(() => importBusy.value || remoteImportBusy.value)
-
 const accountGroupNameMap = computed(() => buildAccountGroupNameMap(accountGroups.value))
 
 const accountGroupRows = computed(() => buildAccountGroupRows(accountGroups.value, proxyGroups.value))
@@ -1484,8 +890,26 @@ function accountGroupLabel(groupId: string | undefined) {
   return buildAccountGroupLabel(groupId, accountGroupNameMap.value)
 }
 
-function accountStatusDetailText(item: Account) {
-  return buildAccountStatusDetailText(item, accountGroupLabel, accountProxyText)
+const views = [
+  { id: 'list', label: '列表', title: '精简列表' },
+  { id: 'split', label: '分栏', title: '分栏查看详情' },
+  { id: 'cards', label: '看板', title: '按状态查看本页账号' },
+] as const
+
+const hasFilters = computed(() => Boolean(keyword.value.trim()) || statusFilter.value !== 'all' || groupFilter.value !== 'all')
+function clearFilters() {
+  keyword.value = ''
+  groupFilter.value = 'all'
+  statusFilter.value = 'all'
+}
+
+const manageMenu = computed(() => [
+  { key: 'groups', label: '账号组管理', disabled: accountGroupsLoading.value },
+  { key: 'refresh_all', label: '刷新全部账号信息', disabled: !accountAllTotal.value || batchBusy.value },
+])
+function manage(key: string) {
+  if (key === 'groups') openAccountGroupsModal()
+  if (key === 'refresh_all') void refreshAllAccounts()
 }
 
 const refreshProgressItems = computed(() => buildAccountProgressMetricItems(
@@ -1496,13 +920,9 @@ const refreshProgressItems = computed(() => buildAccountProgressMetricItems(
 
 const {
   accountEntryItems,
-  exportMenuItems,
   batchMenuItems,
-  toolbarBatchMenuItems,
   handleBatchAction,
-  handleToolbarBatchAction,
   handleAccountEntryAction,
-  handleExportAction,
 } = useAccountActionMenuRuntime({
   selectedCount,
   accountAllTotal,
@@ -1511,12 +931,184 @@ const {
   selectedBindGroupId,
   openCreateModal,
   openImportModal,
-  exportAccounts,
-  refreshAllAccounts,
-  extractSelectedCheckout,
+  openBatchLogin: openBatchLoginDrawer,
   runBulkAction,
   bindSelectedAccountsToGroup,
 })
+
+const rechargeSections = computed(() => [
+  { key: 'subscription', label: '最近订阅支付', record: rechargeResult.value?.latest_subscription || null },
+  { key: 'credit', label: '最近额度充值', record: rechargeResult.value?.latest_credit || null },
+])
+const rechargeTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+
+function formatRechargeTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '时间未知' : rechargeTimeFormatter.format(date).replace(/\//g, '-')
+}
+
+async function queryRechargeInfo(item: Account) {
+  if (rechargeBusyId.value || item.is_demo) return
+  rechargeBusyId.value = item.id
+  try {
+    rechargeResult.value = await accountsApi.queryRechargeInfo(item.id)
+    rechargeAccount.value = item.email || item.id
+    await loadData({ silentErrorToast: true })
+  }
+  catch (error) {
+    toast.error(errorMessage(error, '请检查登录状态和代理后重试'), '充值时间查询失败', 7000)
+  }
+  finally {
+    rechargeBusyId.value = ''
+  }
+}
+
+function closeRechargeModal() {
+  rechargeResult.value = null
+  rechargeAccount.value = ''
+}
+
+async function copyAccountField(value: string, label: string) {
+  const text = String(value || '').trim()
+  if (!text || text === '-') return
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success(`${label}已复制`)
+  }
+  catch (error) {
+    toast.error(errorMessage(error, '复制失败'), `复制${label}失败`)
+  }
+}
+
+function openHeadlessLogin(item: Account, enableAuto = false) {
+  headlessLoginAccount.value = item
+  headlessEnableAuto.value = enableAuto
+  headlessLoginForm.value = {
+    password: '',
+    totp_secret: '',
+    otp_url: '',
+    proxy: item.proxy?.includes('://') ? item.proxy : '',
+  }
+}
+
+function clearHeadlessLogin() {
+  headlessLoginAccount.value = null
+  headlessEnableAuto.value = false
+  headlessLoginForm.value = { password: '', totp_secret: '', otp_url: '', proxy: '' }
+}
+
+function closeHeadlessLogin() {
+  if (!apiKeyBusyId.value) clearHeadlessLogin()
+}
+
+async function performOpenAIAPIKeyExtraction(item: Account, credentials?: OpenAIHeadlessLoginCredentials) {
+  const result = await accountsApi.extractOpenAIAPIKey(item.id, credentials)
+  if (result.apiKey) {
+    createdAPIKey.value = result.apiKey
+    createdAPIKeyAccount.value = item.email || item.id
+    createdAPIKeyWarning.value = result.warning
+  }
+  if (result.warning) {
+    toast.warning(result.warning, result.created ? 'Key 已创建，但余额未刷新' : 'API Key')
+  }
+  else {
+    toast.success(result.created ? 'API Key 创建成功，完整密钥仅本次显示' : 'API Key 余量已刷新')
+  }
+  await loadData({ silentErrorToast: true })
+}
+
+async function extractOpenAIAPIKey(item: Account) {
+  if (apiKeyBusyId.value) return
+  if (!item.openai_api_key?.has_platform_credentials) {
+    openHeadlessLogin(item)
+    return
+  }
+  apiKeyBusyId.value = item.id
+  try {
+    await performOpenAIAPIKeyExtraction(item)
+  }
+  catch (error) {
+    toast.error(errorMessage(error, '请重新协议登录后再试'), 'API Key 操作失败', 7000)
+    await loadData({ silentErrorToast: true })
+  }
+  finally {
+    apiKeyBusyId.value = ''
+  }
+}
+
+async function startHeadlessLogin() {
+  const item = headlessLoginAccount.value
+  if (!item || apiKeyBusyId.value) return
+  const enableAuto = headlessEnableAuto.value
+  const credentials = { ...headlessLoginForm.value }
+  if (!credentials.password.trim() && !credentials.otp_url.trim()) {
+    toast.warning('请输入账号密码或收码 API')
+    return
+  }
+  apiKeyBusyId.value = item.id
+  try {
+    await performOpenAIAPIKeyExtraction(item, credentials)
+    if (enableAuto) {
+      await accountsApi.setOpenAIAPIKeyAuto(item.id, true)
+      toast.success('Platform 授权完成，自动提取已开启，每 6 小时检查一次')
+      await loadData({ silentErrorToast: true })
+    }
+    clearHeadlessLogin()
+  }
+  catch (error) {
+    toast.error(
+      errorMessage(error, '请检查登录信息、二次验证和网络代理后重试'),
+      enableAuto ? '登录、提取或自动开启未完成' : '无头登录或 Key 提取失败',
+      8000,
+    )
+    await loadData({ silentErrorToast: true })
+  }
+  finally {
+    apiKeyBusyId.value = ''
+  }
+}
+
+async function toggleOpenAIAPIKeyAuto(item: Account) {
+  if (apiKeyAutoBusyId.value || apiKeyBusyId.value) return
+  const enabled = !item.openai_api_key?.auto_extract
+  if (enabled && !item.openai_api_key?.has_platform_credentials) {
+    openHeadlessLogin(item, true)
+    return
+  }
+  apiKeyAutoBusyId.value = item.id
+  try {
+    await accountsApi.setOpenAIAPIKeyAuto(item.id, enabled)
+    toast.success(enabled ? '已开启自动提取，每 6 小时检查一次' : '已关闭自动提取')
+    await loadData({ silentErrorToast: true })
+  }
+  catch (error) {
+    toast.error(errorMessage(error, '自动提取设置失败'), '设置失败')
+  }
+  finally {
+    apiKeyAutoBusyId.value = ''
+  }
+}
+
+function closeCreatedAPIKeyModal() {
+  createdAPIKey.value = ''
+  createdAPIKeyAccount.value = ''
+  createdAPIKeyWarning.value = ''
+}
+
+async function copyCreatedAPIKey() {
+  if (!createdAPIKey.value) return
+  try {
+    await navigator.clipboard.writeText(createdAPIKey.value)
+    toast.success('完整 API Key 已复制')
+  }
+  catch (error) {
+    toast.error(errorMessage(error, '复制失败'), '复制 API Key 失败')
+  }
+}
 
 function openManualTokenFile() {
   if (!manualTokenFileInputRef.value || importBusy.value) return
@@ -1530,92 +1122,4 @@ async function handleManualTokenFileChange(event: Event) {
   await importTokenTextFile(file)
   if (target) target.value = ''
 }
-
-function openCPAFileDialog() {
-  if (!cpaFileInputRef.value || importBusy.value) return
-  cpaFileInputRef.value.value = ''
-  cpaFileInputRef.value.click()
-}
-
-async function handleCPAFileChange(event: Event) {
-  const target = event.target as HTMLInputElement | null
-  await importLocalCPAFiles(target?.files)
-  if (target) target.value = ''
-}
-
-function handleRemoteImportDone() {
-  void loadData({ silentErrorToast: true })
-}
 </script>
-
-<style scoped>
-.accounts-toolbar {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.accounts-toolbar-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.accounts-toolbar-row-main {
-  justify-content: space-between;
-}
-
-.accounts-toolbar-row-actions {
-  align-items: flex-start;
-  justify-content: space-between;
-  padding-top: 10px;
-  border-top: 1px solid hsl(var(--border) / 0.62);
-}
-
-.accounts-toolbar-filters {
-  min-width: min(100%, 34rem);
-  flex: 1 1 34rem;
-}
-
-.accounts-toolbar-summary {
-  display: flex;
-  flex: 0 0 auto;
-  justify-content: flex-end;
-}
-
-.accounts-toolbar-group {
-  min-width: 0;
-}
-
-.accounts-toolbar-action-cluster {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-}
-
-.accounts-toolbar-group-ops {
-  flex: 0 1 auto;
-}
-
-.accounts-toolbar-group-refresh {
-  margin-left: auto;
-  justify-content: flex-end;
-}
-
-@media (max-width: 900px) {
-  .accounts-toolbar-summary {
-    width: 100%;
-    justify-content: flex-start;
-  }
-
-  .accounts-toolbar-group-refresh {
-    width: 100%;
-    margin-left: 0;
-    justify-content: flex-start;
-  }
-}
-</style>

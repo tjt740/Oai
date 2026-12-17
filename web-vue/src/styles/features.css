@@ -12,23 +12,6 @@
   cursor: default;
 }
 
-@media (min-width: 1024px) {
-  .dashboard-split {
-    flex-direction: row;
-    flex-wrap: nowrap;
-  }
-
-  .dashboard-split .dashboard-main {
-    flex: 0 0 66.6667%;
-    max-width: 66.6667%;
-  }
-
-  .dashboard-split .dashboard-side {
-    flex: 0 0 33.3333%;
-    max-width: 33.3333%;
-  }
-}
-
 @keyframes logo-float {
   0% {
     transform: translateY(0);

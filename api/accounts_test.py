@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import io
-import json
 import unittest
-import zipfile
 from unittest.mock import patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import api.accounts as accounts_api
-from api.accounts import _account_for_api, _status_matches_filter
+from api.accounts import _account_for_api
 
 
 class AccountApiSerializationTest(unittest.TestCase):
@@ -30,162 +27,142 @@ class AccountApiSerializationTest(unittest.TestCase):
         self.assertNotIn("refresh_token", item)
         self.assertNotIn("id_token", item)
 
-    def test_valid_checkout_filter_requires_ready_final_url_and_future_expiry(self) -> None:
-        base = {
-            "checkout_link_status": "ready",
-            "checkout_channel": "pix",
-            "checkout_final_url": "https://payments.stripe.com/qr/instructions/pix-test",
-            "checkout_qr_expires_at": 1_800_000_100,
+class RechargeInfoApiTest(unittest.TestCase):
+    def test_successful_billing_check_is_saved_on_the_account(self) -> None:
+        app = FastAPI()
+        app.include_router(accounts_api.create_router())
+        client = TestClient(app)
+        account = {"access_token": "account-token", "account_id": "chatgpt-account"}
+        result = {
+            "latest_subscription": {
+                "paid_at": "2026-12-10T08:00:00Z",
+                "product": "ChatGPT Plus",
+                "plan": "chatgptplus",
+                "amount_text": "USD 20.00",
+                "status": "paid",
+            },
+            "latest_credit": None,
+            "checked_at": "2026-12-18T03:00:00+00:00",
         }
-        self.assertTrue(_status_matches_filter(base, "valid_checkout"))
-        self.assertFalse(_status_matches_filter({**base, "checkout_qr_expires_at": 1}, "valid_checkout"))
-        self.assertFalse(_status_matches_filter({**base, "checkout_link_status": "pending"}, "valid_checkout"))
-        self.assertFalse(_status_matches_filter({**base, "checkout_final_url": "https://example.test"}, "valid_checkout"))
-        self.assertFalse(_status_matches_filter({**base, "checkout_qr_expires_at": ""}, "valid_checkout"))
+        with patch.object(accounts_api, "require_admin"), patch.object(
+            accounts_api.account_service, "get_account", return_value=account
+        ), patch.object(
+            accounts_api.account_service, "refresh_access_token", return_value="account-token"
+        ), patch.object(
+            accounts_api.openai_billing_service, "query", return_value=result
+        ), patch.object(
+            accounts_api.account_service, "update_account", return_value={**account, "recharge_info": result}
+        ) as update_account:
+            response = client.post("/api/accounts/recharge-info", json={"access_token": "account-token"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), result)
+        update_account.assert_called_once_with("account-token", {"recharge_info": result}, True)
 
 
-class AccountExportApiTest(unittest.TestCase):
+class AutoExtractRequirementTest(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
         app.include_router(accounts_api.create_router())
         self.client = TestClient(app)
-        self.item = {
-            "type": "codex",
+        self.account = {"email": "person@example.test", "access_token": "account-token"}
+
+    def test_summary_hides_invalid_auto_extract_flag(self) -> None:
+        summary = accounts_api.openai_api_key_service.summary({"auto_extract": True})
+        self.assertFalse(summary["auto_extract"])
+        self.assertFalse(summary["has_platform_credentials"])
+
+    def test_auto_endpoint_rejects_missing_platform_credentials(self) -> None:
+        with patch.object(accounts_api, "require_admin"), patch.object(
+            accounts_api.account_service, "get_account", return_value=self.account
+        ), patch.object(accounts_api.openai_api_key_service, "_record", return_value={}), patch.object(
+            accounts_api.openai_api_key_service, "_update"
+        ) as update:
+            response = self.client.post(
+                "/api/accounts/openai-api-key/auto",
+                json={"access_token": "account-token", "enabled": True},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("请先无头登录", response.json()["detail"]["error"])
+        update.assert_not_called()
+
+    def test_scheduler_disables_invalid_auto_extract_flag(self) -> None:
+        with patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[self.account]
+        ), patch.object(
+            accounts_api.openai_api_key_service, "_record", return_value={"auto_extract": True}
+        ), patch.object(accounts_api.openai_api_key_service, "_update") as update:
+            counts = accounts_api.openai_api_key_service.run_auto_once()
+
+        self.assertEqual(counts["skipped"], 1)
+        self.assertEqual(counts["errors"], 0)
+        self.assertEqual(update.call_args.args[1]["auto_extract"], False)
+
+
+class HeadlessReauthorizeTest(unittest.TestCase):
+    def test_updates_existing_account_without_persisting_login_password(self) -> None:
+        existing = {
             "email": "person@example.test",
-            "account_id": "chatgpt-account",
-            "access_token": "access-token",
-            "refresh_token": "refresh-token",
-            "id_token": "id-token",
-            "expired": "2030-01-01T00:00:00+00:00",
-            "last_refresh": "2029-01-01T00:00:00+00:00",
+            "access_token": "old-token",
+            "account_id": "old-account",
+            "group_id": "saved-group",
+            "type": "Plus",
         }
-
-    @staticmethod
-    def _agent_identity(account_id: str, email: str) -> dict:
-        return {
-            "auth_mode": "agent_identity",
-            "agent_identity": {
-                "agent_runtime_id": f"runtime-{account_id}",
-                "agent_private_key": f"private-{account_id}",
-                "account_id": account_id,
-                "chatgpt_user_id": f"user-{account_id}",
-                "email": email,
-                "plan_type": "free",
-                "chatgpt_account_is_fedramp": False,
-            },
+        login_result = {
+            "ok": True,
+            "email": "person@example.test",
+            "access_token": "new-token",
+            "account_id": "new-account",
+            "plan": "Pro",
+            "platform_access_token": "platform-access",
+            "platform_refresh_token": "platform-refresh",
+            "platform_id_token": "platform-id",
+            "session_token": "browser-session",
+            "cookie_header": "browser-cookies",
+            "login_ip": "192.0.2.10",
+            "login_socks5": "127.0.0.1:1080",
+            "login_ip_source": "login_proxy_probe",
+            "login_network_at": "2030-01-01T00:00:00+00:00",
         }
-
-    def test_sub2api_export_uses_standard_account_envelope(self) -> None:
-        with patch.object(accounts_api, "require_admin"), patch.object(
-            accounts_api.account_service,
-            "build_export_items",
-            return_value=[self.item],
-        ):
-            response = self.client.post(
-                "/api/accounts/export",
-                json={"access_tokens": ["access-token"], "format": "sub2api"},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["proxies"], [])
-        self.assertEqual(len(payload["accounts"]), 1)
-        account = payload["accounts"][0]
-        self.assertEqual(account["platform"], "openai")
-        self.assertEqual(account["type"], "oauth")
-        self.assertEqual(account["credentials"]["chatgpt_account_id"], "chatgpt-account")
-        self.assertEqual(account["credentials"]["refresh_token"], "refresh-token")
-
-    def test_cpa_export_is_zip_of_codex_auth_files(self) -> None:
-        with patch.object(accounts_api, "require_admin"), patch.object(
-            accounts_api.account_service,
-            "build_export_items",
-            return_value=[self.item],
-        ):
-            response = self.client.post(
-                "/api/accounts/export",
-                json={"access_tokens": ["access-token"], "format": "cpa"},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["content-type"], "application/zip")
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            self.assertEqual(archive.namelist(), ["person-example.test.json"])
-            exported = json.loads(archive.read(archive.namelist()[0]))
-        self.assertEqual(exported["type"], "codex")
-        self.assertEqual(exported["access_token"], "access-token")
-
-    def test_single_agent_identity_export_is_auth_json(self) -> None:
-        auth_json = self._agent_identity("one", "one@example.test")
-        with patch.object(accounts_api, "require_admin"), patch.object(
-            accounts_api.account_service,
-            "list_accounts",
-            return_value=[self.item],
+        with patch.object(accounts_api, "_run_batch_login", return_value={"results": [login_result]}) as run_login, patch.object(
+            accounts_api.account_service, "add_account_items", return_value={"added": 1}
+        ) as add_items, patch.object(
+            accounts_api.account_service, "delete_accounts", return_value={"removed": 1}
+        ) as delete_accounts, patch.object(
+            accounts_api.account_service, "get_account", return_value={**existing, **login_result}
         ), patch.object(
-            accounts_api,
-            "ensure_openai_agent_identity",
-            return_value=auth_json,
-        ):
-            response = self.client.post(
-                "/api/accounts/export",
-                json={"access_tokens": ["access-token"], "format": "agent_identity"},
-            )
+            accounts_api.openai_api_key_service, "import_credentials"
+        ) as import_credentials:
+            updated = accounts_api._headless_reauthorize(existing, accounts_api.AccountAPIKeyRequest(
+                access_token="old-token", password="one-time-password", totp_secret="ONE-TIME-TOTP"
+            ))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["content-type"], "application/json")
-        self.assertEqual(response.headers["content-disposition"], 'attachment; filename="auth.json"')
-        self.assertEqual(response.json(), auth_json)
+        self.assertEqual(updated["access_token"], "new-token")
+        saved = add_items.call_args.args[0][0]
+        self.assertEqual(saved["group_id"], "saved-group")
+        self.assertEqual(saved["access_token"], "new-token")
+        self.assertEqual(saved["account_id"], "new-account")
+        self.assertNotIn("password", saved)
+        self.assertNotIn("totp_secret", saved)
+        self.assertNotIn("platform_access_token", saved)
+        delete_accounts.assert_called_once_with(["old-token"], return_items=False, archive=False)
+        self.assertEqual(import_credentials.call_args.args[0]["platform_refresh_token"], "platform-refresh")
+        self.assertEqual(run_login.call_args.args[0].accounts[0].password, "one-time-password")
 
-    def test_multiple_agent_identity_export_is_zip(self) -> None:
-        accounts = [
-            {**self.item, "access_token": "token-one", "email": "one@example.test"},
-            {**self.item, "access_token": "token-two", "email": "two@example.test"},
-        ]
-        identities = [
-            self._agent_identity("one", "one@example.test"),
-            self._agent_identity("two", "two@example.test"),
-        ]
-        with patch.object(accounts_api, "require_admin"), patch.object(
-            accounts_api.account_service,
-            "list_accounts",
-            return_value=accounts,
-        ), patch.object(
-            accounts_api,
-            "ensure_openai_agent_identity",
-            side_effect=identities,
-        ):
-            response = self.client.post(
-                "/api/accounts/export",
-                json={"access_tokens": [], "format": "agent_identity"},
-            )
+    def test_missing_platform_authorization_does_not_replace_account(self) -> None:
+        existing = {"email": "person@example.test", "access_token": "old-token"}
+        login_result = {"ok": True, "access_token": "new-token", "platform_error": "authorization failed"}
+        with patch.object(accounts_api, "_run_batch_login", return_value={"results": [login_result]}), patch.object(
+            accounts_api.account_service, "add_account_items"
+        ) as add_items, self.assertRaises(HTTPException) as raised:
+            accounts_api._headless_reauthorize(existing, accounts_api.AccountAPIKeyRequest(
+                access_token="old-token", password="one-time-password"
+            ))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["content-type"], "application/zip")
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            self.assertEqual(archive.namelist(), [
-                "one-example.test/auth.json",
-                "two-example.test/auth.json",
-            ])
-            exported = [json.loads(archive.read(name)) for name in archive.namelist()]
-        self.assertEqual(exported, identities)
-
-    def test_agent_identity_list_does_not_include_private_keys(self) -> None:
-        summaries = [{
-            "account_id": "one",
-            "email": "one@example.test",
-            "agent_runtime_id": "runtime-one",
-            "updated_at": "2030-01-01T00:00:00+00:00",
-        }]
-        with patch.object(accounts_api, "require_admin"), patch.object(
-            accounts_api.openai_agent_identity_store,
-            "summary",
-            return_value=summaries,
-        ):
-            response = self.client.get("/api/accounts/agent-identities")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"total": 1, "items": summaries})
-        self.assertNotIn("agent_private_key", response.text)
+        self.assertEqual(getattr(raised.exception, "status_code", None), 400)
+        self.assertIn("Platform 授权失败", str(getattr(raised.exception, "detail", "")))
+        add_items.assert_not_called()
 
 
 if __name__ == "__main__":

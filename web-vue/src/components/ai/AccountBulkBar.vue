@@ -1,33 +1,23 @@
 <template>
-  <SelectionBulkBar
-    :selected-count="selectedCount"
-    :summary-text="`已选择 ${selectedCount} 个账户`"
-    max-width="48rem"
-  >
+  <div class="ac-bulk" role="group" :aria-label="`本页已选 ${selectedCount} 个账号`">
     <FloatingActionMenu
-      :label="busy ? (busyLabel || '批量处理中...') : `批量操作（${selectedCount}）`"
+      :label="busy && busyLabel ? busyLabel : `批量操作 (${selectedCount})`"
       :items="items"
       :disabled="busy"
-      :trigger-min-width="124"
       align="right"
       @select="emit('select', $event)"
     />
-    <Button
-      size="xs"
-      variant="outline"
-      :disabled="busy"
-      @click="emit('clear')"
-    >
-      取消选择
-    </Button>
-  </SelectionBulkBar>
+    <button type="button" aria-label="取消选择" title="取消选择" :disabled="busy" @click="emit('clear')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M6 6l12 12M6 18L18 6" />
+      </svg>
+    </button>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { Button } from 'nanocat-ui'
 import type { ActionMenuItem } from 'nanocat-ui'
 import FloatingActionMenu from './FloatingActionMenu.vue'
-import SelectionBulkBar from './SelectionBulkBar.vue'
 
 type BulkActionMenuItem = ActionMenuItem & {
   children?: BulkActionMenuItem[]

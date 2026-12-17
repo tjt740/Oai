@@ -11,7 +11,8 @@ export type AccountForm = {
   source_type: string
   group_id: string
   proxy: string
-  quota: string
+  login_ip: string
+  login_socks5: string
   status: AccountBackendStatus
 }
 
@@ -37,24 +38,18 @@ function createDefaultForm(): AccountForm {
     source_type: 'web',
     group_id: '',
     proxy: '',
-    quota: '',
+    login_ip: '',
+    login_socks5: '',
     status: '正常',
   }
 }
 
-function normalizeQuota(value: unknown): number | undefined {
-  const raw = String(value ?? '').trim()
-  if (!raw) return undefined
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : undefined
-}
 
 export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
   const saving = ref(false)
   const showModal = ref(false)
   const editingId = ref<string | null>(null)
   const refreshingAccountId = ref('')
-  const resettingAccountId = ref('')
   const form = reactive(createDefaultForm())
   const toast = useToast()
   const confirmDialog = useConfirmDialog()
@@ -85,7 +80,8 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
     form.source_type = item.source_type || 'web'
     form.group_id = item.group_id || ''
     form.proxy = item.proxy || ''
-    form.quota = item.image_quota_unknown ? '' : String(item.quota ?? '')
+    form.login_ip = item.login_ip || ''
+    form.login_socks5 = item.login_socks5 || ''
     form.status = normalizeAccountBackendStatus(item.backend_status, item.enabled ? '正常' : '禁用')
     syncProxyControlsFromValue(form.proxy)
     void options.loadAccountGroups({ silentErrorToast: true })
@@ -116,7 +112,8 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
         source_type: form.source_type.trim() || undefined,
         group_id: form.group_id.trim(),
         proxy: form.proxy.trim(),
-        quota: normalizeQuota(form.quota),
+        login_ip: form.login_ip.trim(),
+        login_socks5: form.login_socks5.trim(),
         backend_status: form.status,
         enabled: form.status !== '禁用',
       })
@@ -156,7 +153,7 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
   async function refreshToken(accountId: string) {
     const confirmed = await confirmDialog.ask({
       title: '确认刷新账号',
-      message: `即将刷新账号 ${accountId} 的远端信息和额度，可能触发外部 ChatGPT 请求。是否继续？`,
+      message: `即将刷新账号 ${accountId} 的远端信息，可能触发外部 ChatGPT 请求。是否继续？`,
       confirmText: '开始刷新',
       cancelText: '取消',
     })
@@ -176,32 +173,10 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
     }
   }
 
-  async function resetAccountState(accountId: string) {
-    const confirmed = await confirmDialog.ask({
-      title: '重置账号状态',
-      message: `是否重置账号 ${accountId} 的配额和冷却？此操作会清空本地计数并移除冷却状态。`,
-      confirmText: '确认重置',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-
-    resettingAccountId.value = accountId
-    try {
-      await accountsApi.resetAccountState(accountId)
-      toast.success(`账号 ${accountId} 已重置`)
-      await options.loadData({ silentErrorToast: true })
-    } catch (error) {
-      toast.error(`账号 ${accountId} 重置失败：${options.normalizeErrorMessage(error)}`)
-      await options.loadData({ silentErrorToast: true })
-    } finally {
-      resettingAccountId.value = ''
-    }
-  }
-
   async function removeAccount(accountId: string) {
     const confirmed = await confirmDialog.ask({
       title: '删除账号',
-      message: `确认删除账号 ${accountId} 吗？此操作不可恢复。`,
+      message: `确认删除账号 ${accountId} 吗？删除后无法恢复，账号资料中会保留脱敏记录。`,
       confirmText: '确认删除',
       cancelText: '取消',
     })
@@ -221,7 +196,6 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
     showModal,
     editingId,
     refreshingAccountId,
-    resettingAccountId,
     accountStatusOptions,
     form,
     setProxyControlsSync,
@@ -232,7 +206,6 @@ export function useAccountCrudRuntime(options: AccountCrudRuntimeOptions) {
     saveAccount,
     toggleEnabled,
     refreshToken,
-    resetAccountState,
     removeAccount,
   }
 }

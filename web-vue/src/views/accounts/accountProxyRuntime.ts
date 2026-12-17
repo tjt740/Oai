@@ -3,6 +3,7 @@ import { computed, ref, type Ref } from 'vue'
 import { parseProxyReference, proxyApi, serializeProxyReference, type ProxyGroup, type ProxyTestResult } from '@/api/proxy'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
+import { proxyDisplayUrl } from '@/lib/proxyDisplay'
 
 type AccountProxyMode = 'global' | 'direct' | 'group' | 'custom'
 
@@ -53,7 +54,7 @@ export function useAccountProxyRuntime(options: AccountProxyRuntimeOptions) {
       const group = options.proxyGroups.value.find((item) => item.id === reference.value)
       return `代理组：${group?.name || reference.value}`
     }
-    return reference.value
+    return proxyDisplayUrl(reference.value)
   })
 
   function syncProxyControlsFromValue(value: unknown = options.proxyValue.value) {

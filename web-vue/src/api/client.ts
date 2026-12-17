@@ -53,9 +53,8 @@ apiClient.interceptors.response.use(
     const requestUrl = String(error.config?.url || '')
     const isAuthProbe = requestUrl.includes('/auth/status')
     const isLoginRequest = requestUrl.includes('/auth/login')
-    const isICloudSidecarResponse = error.response?.headers?.['x-icloud-privacy-mail-proxy'] === '1'
 
-    if (status === 401 && !isLoginRequest && !isAuthProbe && !isICloudSidecarResponse) {
+    if (status === 401 && !isLoginRequest && !isAuthProbe) {
       const onLoginPage = window.location.hash.startsWith('#/login')
       if (!onLoginPage && !isRedirectingToLogin) {
         isRedirectingToLogin = true

@@ -21,8 +21,6 @@ export type ProxyGroupForm = {
 
 export const FORM_TEST_KEY = '__form__'
 
-const DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY = 30
-
 function createGeneratedId(prefix: string) {
   let suffix = ''
   try {
@@ -48,19 +46,12 @@ export function normalizeGroupId(value: string) {
   return normalizeReferenceId(value)
 }
 
-export function normalizeImageConcurrencyLimit(value: unknown) {
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed)) return 0
-  return Math.max(0, Math.min(10000, Math.floor(parsed)))
-}
-
 function createDefaultNode(index = 0): ProxyNode {
   return {
     id: createGeneratedId('node'),
     name: `出口 ${index + 1}`,
     url: '',
     enabled: true,
-    image_concurrency_limit: DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY,
     notes: '',
   }
 }
@@ -82,7 +73,6 @@ function normalizeGroupNode(item: ProxyNode, index: number): ProxyNode {
     name: String(item.name || `出口 ${index + 1}`).trim(),
     url: String(item.url || '').trim(),
     enabled: item.enabled !== false,
-    image_concurrency_limit: normalizeImageConcurrencyLimit(item.image_concurrency_limit ?? DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY),
     last_latency_ms: Number(item.last_latency_ms || 0),
     fail_count: Number(item.fail_count || 0),
     last_error: String(item.last_error || '').trim(),
@@ -389,7 +379,6 @@ export function useProxyGroupRuntime() {
     updateGroups,
     proxyActionError,
     normalizeGroupId,
-    normalizeImageConcurrencyLimit,
     copyProxyGroupReference,
     openCreateGroupModal,
     openEditGroupModal,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from threading import Event, Thread
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 
 from services.account_service import account_service
 from services.auth_service import auth_service
@@ -23,7 +23,7 @@ def extract_bearer_token(authorization: str | None) -> str:
 def _legacy_admin_identity(token: str) -> dict[str, object] | None:
     auth_key = str(config.auth_key or "").strip()
     if auth_key and token == auth_key:
-        return {"id": "admin", "name": "管理员", "role": "admin"}
+        return {"id": "admin", "name": config.admin_username, "role": "admin"}
     return None
 
 
@@ -35,10 +35,6 @@ def require_identity(authorization: str | None) -> dict[str, object]:
     return identity
 
 
-def require_auth_key(authorization: str | None) -> None:
-    require_identity(authorization)
-
-
 def require_admin(authorization: str | None) -> dict[str, object]:
     identity = require_identity(authorization)
     if identity.get("role") != "admin":
@@ -46,56 +42,11 @@ def require_admin(authorization: str | None) -> dict[str, object]:
     return identity
 
 
-def resolve_image_base_url(request: Request) -> str:
-    return config.base_url or f"{request.url.scheme}://{request.headers.get('host', request.url.netloc)}"
-
-
-def raise_image_quota_error(exc: Exception) -> None:
-    message = str(exc)
-    status_code = int(getattr(exc, "status_code", 0) or 0)
-    code = str(getattr(exc, "code", "") or getattr(exc, "kind", "") or "").strip()
-    if status_code:
-        raise HTTPException(status_code=status_code, detail={"error": code or message}) from exc
-    lower = message.lower()
-    if "image_account_selection:quota_exhausted" in lower or "insufficient_quota" in lower:
-        raise HTTPException(status_code=429, detail={"error": "insufficient_quota"}) from exc
-    if "image_account_selection:" in lower or "no available image quota" in lower:
-        raise HTTPException(status_code=503, detail={"error": message}) from exc
-    raise HTTPException(status_code=502, detail={"error": message}) from exc
-
-
-def sanitize_cpa_pool(pool: dict | None) -> dict | None:
-    if not isinstance(pool, dict):
-        return None
-    return {key: value for key, value in pool.items() if key != "secret_key"}
-
-
-def sanitize_cpa_pools(pools: list[dict]) -> list[dict]:
-    return [sanitized for pool in pools if (sanitized := sanitize_cpa_pool(pool)) is not None]
-
-
-def sanitize_sub2api_server(server: dict | None) -> dict | None:
-    if not isinstance(server, dict):
-        return None
-    sanitized = {key: value for key, value in server.items() if key not in {"password", "api_key"}}
-    sanitized["has_api_key"] = bool(str(server.get("api_key") or "").strip())
-    return sanitized
-
-
-def sanitize_sub2api_servers(servers: list[dict]) -> list[dict]:
-    return [sanitized for server in servers if (sanitized := sanitize_sub2api_server(server)) is not None]
-
-
 def _account_watcher_refresh_tokens(
         limited_tokens: list[str],
         expiring_tokens: list[str],
 ) -> list[str]:
-    """Accounts that really need periodic upstream refresh.
-
-    Normal healthy accounts are verified when they are selected for work.  Polling
-    every normal account on every watcher tick creates a large amount of
-    upstream traffic under load, without improving image dispatch.
-    """
+    """Only poll limited accounts and accounts about to expire."""
     return list(dict.fromkeys([*limited_tokens, *expiring_tokens]))
 
 

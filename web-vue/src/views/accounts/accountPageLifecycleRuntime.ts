@@ -4,13 +4,11 @@ import { usePageDebouncedAction } from '@/composables/usePageQuery'
 import type { PageRuntime } from '@/composables/usePageRuntime'
 import {
   getNumberPreference,
-  getStringPreference,
   preferenceKeys,
   setNumberPreference,
-  setStringPreference,
 } from '@/lib/preferences'
 
-type AccountsViewMode = 'list' | 'cards'
+export type AccountsViewMode = 'list' | 'split' | 'cards'
 
 type AccountPageLifecycleRuntimeOptions = {
   runtime: PageRuntime
@@ -21,7 +19,7 @@ type AccountPageLifecycleRuntimeOptions = {
   statusFilter: Ref<string>
   groupFilter: Ref<string>
   pageSizeDefault: number
-  pageSizeOptions: readonly number[]
+  maxPageSize: number
   reloadTimerKey: string
   loadData: (options?: { silentErrorToast?: boolean }) => Promise<void> | void
   loadGroups: (options?: { silentErrorToast?: boolean }) => Promise<void> | void
@@ -52,18 +50,14 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
   }
 
   function applyPreferences() {
-    const storedViewMode = getStringPreference(preferenceKeys.accountsViewMode)
-    if (storedViewMode === 'list' || storedViewMode === 'cards') {
-      options.viewMode.value = storedViewMode
-    }
     options.pageSize.value = getNumberPreference(preferenceKeys.accountsPageSize, options.pageSizeDefault, {
-      allowed: options.pageSizeOptions,
+      min: 1,
+      max: options.maxPageSize,
     })
   }
 
   function setViewMode(mode: AccountsViewMode) {
     options.viewMode.value = mode
-    setStringPreference(preferenceKeys.accountsViewMode, mode)
   }
 
   function invalidate() {
@@ -81,17 +75,20 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
 
   watch(
     [options.keyword, options.statusFilter, options.groupFilter],
-    () => {
+    ([keyword], [previousKeyword]) => {
+      options.invalidateData()
+      clearListReloadTimer()
       options.clearSelection()
       if (options.currentPage.value !== 1) {
         options.currentPage.value = 1
         return
       }
-      scheduleListReload(200)
+      scheduleListReload(keyword === previousKeyword ? 0 : 200)
     },
   )
 
   watch(options.pageSize, () => {
+    if (!ready) return
     setNumberPreference(preferenceKeys.accountsPageSize, options.pageSize.value)
     options.clearSelection()
     if (options.currentPage.value !== 1) {
@@ -99,7 +96,7 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
       return
     }
     scheduleListReload()
-  })
+  }, { flush: 'sync' })
 
   watch(options.currentPage, () => {
     options.clearSelection()
@@ -107,11 +104,9 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
 
   options.runtime.onActivate(({ initial }) => {
     if (initial) {
-      void (async () => {
-        applyPreferences()
-        await refresh(true)
-        ready = true
-      })()
+      applyPreferences()
+      ready = true
+      void refresh(true)
       return
     }
     if (options.shouldSkipRefresh()) return

@@ -1,26 +1,4 @@
 services:
-  icloud-privacy-mail:
-    profiles: ["local-icloud"]
-    build:
-      context: .
-      dockerfile: deploy/icloud-privacy-mail/Dockerfile
-    image: chatgpt2api/icloud-privacy-mail:local
-    container_name: chatgpt2api-local-icloud-privacy-mail
-    restart: unless-stopped
-    environment:
-      IPM_API_KEY: ${ICLOUD_PRIVACY_MAIL_API_KEY:-}
-      IPM_PUBLIC_BASE_URL: ${ICLOUD_PRIVACY_MAIL_PUBLIC_BASE_URL:-http://icloud-privacy-mail:8787}
-      IPM_UPDATE_ENABLED: "false"
-      TZ: ${TZ:-Asia/Shanghai}
-    volumes:
-      - ./data/icloud-privacy-mail:/data
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/login >/dev/null || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-
   app:
     build:
       context: .
@@ -36,7 +14,6 @@ services:
     environment:
       STORAGE_BACKEND: sqlite
       DATABASE_URL: sqlite:////app/data/accounts.db
-      ICLOUD_PRIVACY_MAIL_BASE_URL: ${ICLOUD_PRIVACY_MAIL_BASE_URL:-http://icloud-privacy-mail:8787}
     # 存储后端配置 (可选值: json, sqlite, postgres, git)
     # environment:
     #   STORAGE_BACKEND: json

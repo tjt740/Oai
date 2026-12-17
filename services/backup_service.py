@@ -6,22 +6,16 @@ import io
 import json
 import os
 import random
-import sqlite3
 import subprocess
 import tarfile
-import tempfile
 import threading
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from curl_cffi import requests
 
-from services.config import BASE_DIR, CONFIG_FILE, DATA_DIR, config, load_backup_state, save_backup_state
-from services.image_storage_service import IMAGE_INDEX_FILE
-from services.image_tags_service import TAGS_FILE
-from utils.sqlite_runtime import sqlite_connection_guard
+from services.config import CONFIG_FILE, DATA_DIR, config, load_backup_state, save_backup_state
 
 
 def _utc_now() -> datetime:
@@ -137,25 +131,6 @@ class BackupError(RuntimeError):
     pass
 
 
-def _sqlite_backup_bytes(source: Path) -> bytes | None:
-    if not source.exists() or not source.is_file():
-        return None
-
-    temp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(prefix="chatgpt2api-grok-", suffix=".db", delete=False) as handle:
-            temp_path = Path(handle.name)
-        source_uri = f"file:{quote(source.resolve().as_posix(), safe='/')}?mode=ro"
-        with sqlite_connection_guard, closing(sqlite3.connect(source_uri, uri=True)) as source_db, closing(
-            sqlite3.connect(temp_path)
-        ) as backup_db:
-            source_db.backup(backup_db)
-        return temp_path.read_bytes()
-    except sqlite3.Error as exc:
-        raise BackupError(f"备份 Grok 运行时数据库失败：{exc}") from exc
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
 
 
 class CloudflareR2Client:
@@ -647,32 +622,8 @@ class BackupService:
             self._add_bytes_to_archive(archive, "backup-metadata.json", _json_bytes(metadata))
             if include.get("config"):
                 self._add_file_to_archive(archive, CONFIG_FILE, "config.json")
-            if include.get("register"):
-                self._add_file_to_archive(archive, DATA_DIR / "register.json", "data/register.json")
-                self._add_file_to_archive(archive, DATA_DIR / "grok_accounts.json", "data/grok_accounts.json")
-                self._add_file_to_archive(
-                    archive,
-                    DATA_DIR / "grok_runtime" / "config.toml",
-                    "data/grok_runtime/config.toml",
-                )
-                grok_runtime_db = _sqlite_backup_bytes(DATA_DIR / "grok_runtime" / "accounts.db")
-                if grok_runtime_db is not None:
-                    self._add_bytes_to_archive(
-                        archive,
-                        "data/grok_runtime/accounts.db",
-                        grok_runtime_db,
-                    )
-            if include.get("cpa"):
-                self._add_file_to_archive(archive, DATA_DIR / "cpa_config.json", "data/cpa_config.json")
-            if include.get("sub2api"):
-                self._add_file_to_archive(archive, DATA_DIR / "sub2api_config.json", "data/sub2api_config.json")
             if include.get("logs"):
                 self._add_file_to_archive(archive, DATA_DIR / "logs.jsonl", "data/logs.jsonl")
-            if include.get("dashboard_metrics"):
-                self._add_file_to_archive(archive, DATA_DIR / "dashboard_metrics.json", "data/dashboard_metrics.json")
-            if include.get("image_tasks"):
-                self._add_file_to_archive(archive, DATA_DIR / "image_tasks.json", "data/image_tasks.json")
-                self._add_file_to_archive(archive, IMAGE_INDEX_FILE, "data/image_index.json")
             if include.get("accounts_snapshot"):
                 self._add_bytes_to_archive(
                     archive,
@@ -685,9 +636,6 @@ class BackupService:
                     "snapshots/auth_keys.json",
                     _json_bytes(config.get_storage_backend().load_auth_keys()),
                 )
-            if include.get("images"):
-                self._add_file_to_archive(archive, TAGS_FILE, "data/image_tags.json")
-                self._add_directory_to_archive(archive, config.images_dir, "data/images")
         return buffer.getvalue()
 
     def _add_bytes_to_archive(self, archive: tarfile.TarFile, name: str, payload: bytes) -> None:

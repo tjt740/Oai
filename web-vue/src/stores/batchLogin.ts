@@ -1,0 +1,134 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import apiClient, { getAuthToken } from '@/api/client'
+import { useToast } from '@/composables/useToast'
+import { hideLinks } from '@/lib/proxyDisplay'
+
+export interface LoginResult {
+  email: string
+  ok: boolean
+  plan?: string
+  duration_ms: number
+  error?: string
+  login_ip?: string
+  login_socks5?: string
+  login_ip_source?: string
+  login_network_at?: string
+  access_token?: string
+  account_id?: string
+  proxy?: string
+  platform_access_token?: string
+  platform_refresh_token?: string
+  platform_id_token?: string
+  platform_error?: string
+  session_token?: string
+  cookie_header?: string
+  imported?: boolean
+}
+export interface LoginTask {
+  id: string
+  status: 'running' | 'completed'
+  total: number
+  completed: number
+  success: number
+  failed: number
+  running: number
+  pending: number
+  created_at: number
+  finished_at: number | null
+  items: { index: number; email: string; state: 'pending' | 'running' | 'success' | 'failed'; result: LoginResult | null }[]
+}
+export const useBatchLoginStore = defineStore('batch-login', () => {
+  const task = ref<LoginTask | null>(null)
+  const submitting = ref(false)
+  const importBusy = ref(false)
+  const syncError = ref('')
+  const now = ref(Date.now())
+  const busy = computed(() => submitting.value || task.value?.status === 'running')
+  const results = computed(() => task.value?.items.flatMap(i => i.result ? [i.result] : []) || [])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let polling: Promise<void> | undefined
+  let ownerToken = ''
+  let generation = 0
+
+  function reset() {
+    generation++
+    clearTimeout(timer)
+    task.value = null
+    syncError.value = ''
+    submitting.value = false
+    importBusy.value = false
+    ownerToken = ''
+  }
+  function apply(next: LoginTask | null) {
+    if (next?.id === task.value?.id) {
+      for (const item of next?.items || []) {
+        if (item.result && task.value?.items[item.index]?.result?.imported) item.result.imported = true
+      }
+    }
+    const finished = task.value?.id === next?.id && task.value?.status === 'running' && next?.status === 'completed'
+    task.value = next
+    now.value = Date.now()
+    syncError.value = ''
+    if (finished && next) {
+      const toast = useToast()
+      const message = `成功 ${next.success} 个，失败 ${next.failed} 个`
+      if (next.failed) toast.warning(message, '登录完成', 6000)
+      else toast.success(message, '登录完成', 6000)
+    }
+  }
+  async function sync(latest = false) {
+    if (polling) return polling
+    if (!getAuthToken()) { reset(); return }
+    if (ownerToken && ownerToken !== getAuthToken()) reset()
+    ownerToken = getAuthToken()
+    const version = generation
+    clearTimeout(timer)
+    polling = (async () => {
+      try {
+        const next = latest || !task.value
+          ? (await apiClient.get<unknown, { task: LoginTask | null }>('/api/batch-login/tasks/latest', { timeout: 15000 })).task
+          : await apiClient.get<unknown, LoginTask>('/api/batch-login/tasks/' + task.value.id, { timeout: 15000 })
+        if (version === generation && ownerToken === getAuthToken()) apply(next)
+      } catch (e) {
+        if (version !== generation) return
+        const status = (e as { status?: number }).status
+        if (status === 401 || status === 403) { reset(); return }
+        if (status === 404 && task.value) {
+          task.value = null
+          syncError.value = '任务已过期或服务已重启'
+        } else syncError.value = '进度暂未同步，正在重新连接'
+      } finally {
+        polling = undefined
+        if (version === generation && (task.value?.status === 'running' || syncError.value)) {
+          timer = setTimeout(() => void sync(), document.hidden ? 10000 : syncError.value ? 5000 : 2000)
+        }
+      }
+    })()
+    return polling
+  }
+  async function start(body: unknown) {
+    if (busy.value) return
+    if (polling) await polling
+    clearTimeout(timer)
+    ownerToken = getAuthToken()
+    const version = generation
+    submitting.value = true
+    try {
+      const next = await apiClient.post<unknown, LoginTask>('/api/batch-login/tasks', body, { timeout: 20000 })
+      if (version === generation && ownerToken === getAuthToken()) {
+        apply(next)
+        timer = setTimeout(() => void sync(), 300)
+      }
+    } catch (e) {
+      syncError.value = hideLinks(e instanceof Error ? e.message : '任务提交失败')
+      // A lost response can still mean the job was accepted.
+      await sync(true)
+      if (!task.value || task.value.status !== 'running') throw e
+    } finally { submitting.value = false }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && task.value?.status === 'running') void sync()
+  })
+  return { task, busy, importBusy, results, syncError, now, start, sync, reset }
+})

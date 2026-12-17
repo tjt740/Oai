@@ -24,7 +24,7 @@
               <span class="ui-field-label">默认出口模式</span>
               <GroupedSelectMenu
                 :model-value="defaultProxyMode"
-                :options="defaultProxyModeOptions"
+                :options="[...defaultProxyModeOptions]"
                 aria-label="默认出口模式"
                 selected-indicator="none"
                 block
@@ -74,7 +74,7 @@
                 <span class="ui-field-label">备用出口模式</span>
                 <GroupedSelectMenu
                   :model-value="fallbackProxyMode"
-                  :options="fallbackProxyModeOptions"
+                  :options="[...fallbackProxyModeOptions]"
                   aria-label="备用出口模式"
                   selected-indicator="none"
                   block
@@ -111,7 +111,7 @@
               </div>
             </div>
             <p class="mt-2 text-xs text-muted-foreground">
-              仅图片请求在早期 TLS / 连接超时且尚未收到上游事件时重试一次；生成中断和轮询超时不会切换。
+              仅请求在早期 TLS / 连接超时且尚未收到上游事件时重试一次；请求中断和轮询超时不会切换。
             </p>
           </div>
         </FormSection>
@@ -134,7 +134,7 @@
       <PanelHeader title="代理组 / 多出口">
         <template #copy>
           <p class="mt-1 text-xs text-muted-foreground">
-            一个代理组就是一组多出口节点；图片请求会从未满的节点里随机选择一个，请求结束前固定该出口，出口满了会等待，不会自动绕到直连。
+            一个代理组就是一组多出口节点；请求会随机选择一个节点，请求结束前固定该出口，不会自动绕到直连。
           </p>
         </template>
         <template #actions>
@@ -254,7 +254,7 @@
                     :key="`${node.id}-${index}`"
                     surface="muted"
                   >
-                    <div class="grid grid-cols-1 gap-2 md:grid-cols-[10rem_minmax(0,1fr)_8rem_auto]">
+                    <div class="grid grid-cols-1 gap-2 md:grid-cols-[10rem_minmax(0,1fr)_auto]">
                       <label class="text-xs">
                         <span class="ui-field-label">名称</span>
                         <Input
@@ -271,19 +271,6 @@
                           root-class="font-mono"
                           placeholder="http://user:password@host:port"
                           @update:model-value="node.url = $event.trim()"
-                        />
-                      </label>
-                      <label class="text-xs">
-                        <span class="ui-field-label">图片并发</span>
-                        <Input
-                          :model-value="String(node.image_concurrency_limit ?? 0)"
-                          block
-                          type="number"
-                          min="0"
-                          step="1"
-                          placeholder="默认 30，0 不限"
-                          title="限制该节点同时处理的图片请求数；超出后等待同组节点空位，不会改走直连。0 表示不限制。"
-                          @update:model-value="node.image_concurrency_limit = normalizeImageConcurrencyLimit($event)"
                         />
                       </label>
                       <div class="flex items-end gap-2">
@@ -355,7 +342,6 @@ import { DEFAULT_TEST_KEY, useProxyDefaultRuntime } from '@/views/proxy/proxyDef
 import {
   FORM_TEST_KEY,
   normalizeGroupId,
-  normalizeImageConcurrencyLimit,
   useProxyGroupRuntime,
 } from '@/views/proxy/proxyGroupRuntime'
 import ProxyGroupRow from '@/views/proxy/ProxyGroupRow.vue'

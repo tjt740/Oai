@@ -1,0 +1,8 @@
+{
+  "admin-username": "admin",
+  "auth-key": "",
+  "refresh_account_interval_minute": 5,
+  "log_retention_days": 30,
+  "auto_remove_invalid_accounts": false,
+  "auto_remove_rate_limited_accounts": false
+}
