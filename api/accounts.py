@@ -529,7 +529,8 @@ def create_router() -> APIRouter:
         account = rows[0]
         failure = ""
         try:
-            await run_in_threadpool(openai_api_key_service.refresh, account)
+            result = await run_in_threadpool(openai_api_key_service.refresh, account)
+            failure = _clean_text(result.get("warning")) if isinstance(result, dict) else ""
         except OpenAIAPIKeyError as exc:
             failure = str(exc)
         except Exception:

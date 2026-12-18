@@ -49,7 +49,10 @@ class BalanceRefresh:
                     raise ValueError('账号已删除')
                 if not summary(account).get('has_platform_credentials'):
                     raise ValueError('缺少 Platform 授权，未能查询当前余额')
-                refresh(account)
+                result = refresh(account)
+                if isinstance(result, dict) and result.get('warning'):
+                    from services.openai_api_key_service import OpenAIAPIKeyError
+                    raise OpenAIAPIKeyError(str(result['warning']))
             except Exception as exc:
                 from services.openai_api_key_service import OpenAIAPIKeyError
                 failure = str(exc) if isinstance(exc, (ValueError, OpenAIAPIKeyError)) else '余额查询失败，请稍后重试'

@@ -29,7 +29,7 @@
           <div><dt>API 余额</dt><dd :class="{ 'ac-balance': summary?.balance != null }">{{ openAIAPIKeyBalanceText(item) }}</dd></div>
           <div v-if="summary?.credit_expires_at"><dt>余额有效期</dt><dd>{{ openAIAPIKeyCreditExpiryText(item) }}</dd></div>
           <div><dt>API 总额度</dt><dd :class="{ 'ac-granted': summary?.total_granted != null }">{{ openAIAPIKeyBalanceText(item, 'total_granted') }}</dd></div>
-          <div><dt>API 已用</dt><dd :class="{ 'ac-used': summary?.total_used != null }">{{ openAIAPIKeyBalanceText(item, 'total_used') }}</dd></div>
+          <div><dt>本月 API 用量</dt><dd :class="{ 'ac-used': summary?.total_used != null }">{{ openAIAPIKeyBalanceText(item, 'total_used') }}</dd></div>
           <div><dt>上次检查</dt><dd>{{ checkedAt }}</dd></div>
         </dl>
         <p v-if="summary?.last_error" class="ac-note" data-tone="abnormal">{{ summary.last_error }}</p>

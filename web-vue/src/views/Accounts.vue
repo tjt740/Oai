@@ -1,6 +1,6 @@
 <template>
   <div class="relative">
-    <section class="ac-surface ac-workspace" aria-label="账号管理">
+    <section class="ac-surface ac-workspace" :class="{ 'ac-workspace--list': viewMode === 'list' }" aria-label="账号管理">
       <LoginProgress @view="viewLoginProgress" />
       <div class="ac-top">
         <nav class="ac-tabs" aria-label="筛选账号状态">
@@ -1086,7 +1086,7 @@ async function performOpenAIAPIKeyExtraction(item: Account, credentials?: OpenAI
     createdAPIKeyWarning.value = result.warning
   }
   if (result.warning) {
-    toast.warning(result.warning, result.created ? 'Key 已创建，但余额未刷新' : 'API Key')
+    toast.warning(result.warning, result.created ? 'Key 已创建，但部分数据未刷新' : 'API Key')
   }
   else {
     toast.success(result.created ? 'API Key 创建成功，完整密钥仅本次显示' : 'API Key 余量已刷新')

@@ -7,7 +7,7 @@ import math
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -24,6 +24,7 @@ PLATFORM_CLIENT_ID = "app_2SKx67EdpoN0G6j64rFvigXD"
 PLATFORM_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
 PLATFORM_ONBOARDING_URL = "https://api.openai.com/v1/dashboard/onboarding/login"
 PLATFORM_CREDITS_URL = "https://api.openai.com/v1/dashboard/billing/credit_grants"
+PLATFORM_USAGE_URL = "https://api.openai.com/v1/dashboard/billing/usage"
 PLATFORM_REDIRECT_URI = "https://platform.openai.com/auth/callback"
 AUTO_REFRESH_SECONDS = 6 * 60 * 60
 
@@ -438,6 +439,29 @@ class OpenAIAPIKeyService:
             raise OpenAIAPIKeyError("Platform 账号没有可用的组织和项目，请先在 OpenAI Platform 创建项目")
         return record, sensitive_id, organization_id, project_id
 
+    def _month_usage(self, session: Any, sensitive_id: str, organization_id: str) -> float:
+        """Read this month's real API spend; the legacy endpoint returns cents."""
+        now = datetime.now(timezone.utc)
+        response = session.get(
+            PLATFORM_USAGE_URL,
+            params={
+                "start_date": now.replace(day=1).date().isoformat(),
+                "end_date": (now + timedelta(days=1)).date().isoformat(),
+            },
+            headers={
+                "Authorization": f"Bearer {sensitive_id}",
+                "OpenAI-Organization": organization_id,
+            },
+            timeout=30,
+        )
+        if response.status_code != 200:
+            raise OpenAIAPIKeyError(f"API 用量读取失败：{self._response_error(response)}")
+        payload = self._response_json(response)
+        cents = payload.get("total_usage")
+        if type(cents) not in (int, float) or not math.isfinite(cents) or cents < 0:
+            raise OpenAIAPIKeyError("API 用量响应缺少有效金额，本月用量显示为未读取")
+        return cents / 100
+
     def _account_lock(self, identity: str) -> threading.Lock:
         with self._lock:
             if identity not in self._account_locks:
@@ -507,22 +531,32 @@ class OpenAIAPIKeyService:
                 available = credits.get("total_available")
                 if type(available) not in (int, float) or not math.isfinite(available):
                     raise OpenAIAPIKeyError("API 余额响应缺少有效金额，保留上次成功记录")
+                usage = None
+                usage_error = ""
+                try:
+                    usage = self._month_usage(session, sensitive_id, organization_id)
+                except OpenAIAPIKeyError as exc:
+                    usage_error = str(exc)
+                except Exception:
+                    usage_error = "API 用量读取失败：上游连接异常，本月用量显示为未读取"
                 record = self._update(identity, {
                     "organization_id": organization_id,
                     "project_id": project_id,
-                    "balance": credits.get("total_available") if isinstance(credits.get("total_available"), (int, float)) else None,
+                    "balance": available,
                     "total_granted": credits.get("total_granted") if isinstance(credits.get("total_granted"), (int, float)) else None,
-                    "total_used": credits.get("total_used") if isinstance(credits.get("total_used"), (int, float)) else None,
+                    "total_used": usage,
                     "currency": _clean(credits.get("currency")) or "USD",
                     "credit_expires_at": _credit_expiry(credits),
-                    "status": "ready",
-                    "last_error": "",
+                    "status": "error" if usage_error else "ready",
+                    "last_error": usage_error,
                     "last_checked_at": _now_iso(),
+                    "usage_checked_at": "" if usage_error else _now_iso(),
                 })
                 return {
                     "item": self.summary(record),
                     "created": bool(created_key and created_key != "pending"),
                     "api_key": created_key if created_key != "pending" else "",
+                    "warning": usage_error,
                 }
             except OpenAIAPIKeyError as exc:
                 record = self._update(identity, {

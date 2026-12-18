@@ -61,7 +61,7 @@
           <div><dt>Key 有效期</dt><dd>{{ openAIAPIKeyExpiryText(item) }}</dd></div>
           <div v-if="item.openai_api_key?.credit_expires_at"><dt>余额有效期</dt><dd>{{ openAIAPIKeyCreditExpiryText(item) }}</dd></div>
           <div><dt>API 总额度</dt><dd :class="{ 'ac-granted': item.openai_api_key?.total_granted != null }">{{ openAIAPIKeyBalanceText(item, 'total_granted') }}</dd></div>
-          <div><dt>API 已用</dt><dd :class="{ 'ac-used': item.openai_api_key?.total_used != null }">{{ openAIAPIKeyBalanceText(item, 'total_used') }}</dd></div>
+          <div><dt>本月 API 用量</dt><dd :class="{ 'ac-used': item.openai_api_key?.total_used != null }">{{ openAIAPIKeyBalanceText(item, 'total_used') }}</dd></div>
           <div><dt>自动提取</dt><dd>{{ item.openai_api_key?.auto_extract ? '已开启' : '已关闭' }}</dd></div>
         </dl>
         <p v-if="item.openai_api_key?.last_error" class="ac-note" data-tone="abnormal">{{ item.openai_api_key.last_error }}</p>

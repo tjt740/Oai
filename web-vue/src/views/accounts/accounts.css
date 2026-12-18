@@ -176,6 +176,12 @@ html[data-theme="dark"] .ac-surface {
 .ac-empty { padding: 72px 0; color: var(--hint); display: grid; justify-items: center; gap: 12px; }
 .ac-empty strong { color: var(--ink); font-size: 15px; }
 .ac-pagination { margin-top: 16px; border: 0; padding: 0; }
+@media (min-width: 1024px) {
+  .ac-workspace--list { display: flex; flex-direction: column; height: max(560px, calc(100dvh - 157px)); }
+  .ac-workspace--list .ac-results { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .ac-workspace--list .ac-table-wrap { flex: 1; min-height: 0; max-height: none; }
+  .ac-workspace--list .ac-pagination { flex: none; }
+}
 
 /* Shared account identifiers and tags */
 .ac-identity, .ac-tags, .ac-group, .ac-status, .ac-row-tools, .ac-select-page {

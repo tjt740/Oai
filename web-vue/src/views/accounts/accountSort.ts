@@ -5,7 +5,7 @@ import { ACCOUNT_COLUMN_MAP } from './accountColumns'
 const labels: Record<AccountSortField, string> = {
   api_quota: ACCOUNT_COLUMN_MAP.api_quota.label,
   api_balance: ACCOUNT_COLUMN_MAP.api_balance.label,
-  api_used: 'API 已用额度',
+  api_used: '本月 API 用量',
   created_at: ACCOUNT_COLUMN_MAP.created_at.label,
   recharge_time: '充值时间',
   claim_available_at: ACCOUNT_COLUMN_MAP.claim_available_at.label,

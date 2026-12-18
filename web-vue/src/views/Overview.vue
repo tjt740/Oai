@@ -133,7 +133,7 @@ onUnmounted(() => {
         <div>
           <span>API 总额度</span>
           <strong :class="{ grant: totals.granted }">{{ totals.granted || '未读取' }}</strong>
-          <small>已用 <span :class="{ used: totals.used }">{{ totals.used || '未读取' }}</span></small>
+          <small>本月已用 <span :class="{ used: totals.used }">{{ totals.used || '未读取' }}</span></small>
         </div>
         <div>
           <span>API 可用余额</span>
@@ -156,7 +156,7 @@ onUnmounted(() => {
               <tr>
                 <th>套餐</th><th>账号数</th>
                 <template v-if="tab === 'quota'">
-                  <th>已配置 Key</th><th>已读取账号</th><th>API 总额度</th><th>已用额度</th><th>可用余额</th>
+                  <th>已配置 Key</th><th>已读取账号</th><th>API 总额度</th><th>本月 API 用量</th><th>可用余额</th>
                 </template>
                 <template v-else-if="tab === 'status'">
                   <th>正常</th><th>限流</th><th>异常</th><th>已禁用</th><th>未配置 Key</th>

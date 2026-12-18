@@ -42,7 +42,7 @@ const secondary = computed(() => {
   const { item, field } = props
   if (field === 'api_quota') {
     if (item.openai_api_key?.total_used == null && item.openai_api_key?.total_granted == null) return ''
-    return '已用 ' + openAIAPIKeyBalanceText(item, 'total_used')
+    return '本月已用 ' + openAIAPIKeyBalanceText(item, 'total_used')
   }
   if (props.separateExpiry) return ''
   const expiry = field === 'api_key' ? openAIAPIKeyExpiryText(item) : openAIAPIKeyCreditExpiryText(item)

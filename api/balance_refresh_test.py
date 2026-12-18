@@ -77,12 +77,24 @@ class BalanceTests(unittest.TestCase):
                     saved=service.summary_for_account(account)
                     self.assertEqual(saved['balance'],99.5)
                     self.assertEqual(saved['last_checked_at'],'previous')
-                response.json.return_value={'total_available':0,'total_granted':100,'total_used':100}
+                credit_response = Mock(status_code=200)
+                credit_response.json.return_value={'total_available':0,'total_granted':100,'total_used':100}
+                usage_response = Mock(status_code=200)
+                usage_response.json.return_value={'total_usage':1250}
+                session.get.side_effect=[credit_response,usage_response]
                 value=service.refresh(account)['item']
                 self.assertEqual(value['balance'],0)
+                self.assertEqual(value['total_granted'],100)
+                self.assertEqual(value['total_used'],12.5)
                 self.assertNotEqual(value['last_checked_at'],'previous')
                 self.assertEqual(value['last_error'],'')
-                self.assertEqual(session.get.call_count,4)
+                self.assertEqual(session.get.call_count,5)
+                failed_usage=Mock(status_code=500,text='unavailable')
+                session.get.side_effect=[credit_response,failed_usage]
+                result=service.refresh(account)
+                self.assertIsNone(result['item']['total_used'])
+                self.assertIn('API 用量读取失败',result['warning'])
+                self.assertEqual(result['item']['balance'],0)
                 session.post.assert_not_called()
 
 
@@ -112,3 +124,11 @@ class BalanceRoutesTests(unittest.TestCase):
             query.assert_called_once_with(account)
             self.assertEqual(response.json()['openai_api_key']['balance'],7)
             self.assertEqual(response.json()['refresh_error'],'unavailable')
+
+    def test_single_row_returns_partial_refresh_warning(self):
+        account={'email':'a@example.invalid'}
+        with patch('api.accounts.require_admin'),patch.object(accounts.account_service,'get_account',return_value=account),patch.object(accounts.openai_api_key_service,'refresh',return_value={'warning':'API 用量读取失败'}),patch.object(accounts.openai_api_key_service,'summary_for_account',return_value={'balance':7,'total_used':None}):
+            response=self.client.post('/api/accounts/refresh-key',json={'access_token':'test'})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()['refresh_error'],'API 用量读取失败')
+            self.assertIsNone(response.json()['openai_api_key']['total_used'])
