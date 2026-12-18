@@ -1,6 +1,7 @@
 import { watch, type Ref } from 'vue'
 
 import type { AccountSort } from '@/api/accounts'
+import { connectAccountEvents } from '@/api/accountEvents'
 import { usePageDebouncedAction } from '@/composables/usePageQuery'
 import type { PageRuntime } from '@/composables/usePageRuntime'
 import {
@@ -75,6 +76,34 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
     ])
   }
 
+  let stopAccountEvents: (() => void) | null = null
+  let accountEventsOpened = false
+  let accountEventsConnected = false
+
+  function startAccountEvents() {
+    if (stopAccountEvents) return
+    accountEventsOpened = false
+    stopAccountEvents = connectAccountEvents({
+      onOpen: () => {
+        // A reconnect may have missed events, so reconcile immediately.
+        if (accountEventsOpened) scheduleListReload()
+        accountEventsOpened = true
+      },
+      onChange: () => scheduleListReload(100),
+      onStatus: connected => { accountEventsConnected = connected },
+    })
+    options.runtime.setInterval('accounts:event-fallback', 15000, () => {
+      if (!accountEventsConnected) scheduleListReload()
+    })
+  }
+
+  function stopEvents() {
+    stopAccountEvents?.()
+    stopAccountEvents = null
+    accountEventsConnected = false
+    accountEventsOpened = false
+  }
+
   watch(
     [options.keyword, options.statusFilter, options.groupFilter, options.sort],
     ([keyword], [previousKeyword]) => {
@@ -105,6 +134,7 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
   })
 
   options.runtime.onActivate(({ initial }) => {
+    startAccountEvents()
     if (initial) {
       applyPreferences()
       ready = true
@@ -116,15 +146,18 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
   })
 
   options.runtime.onDeactivate(() => {
+    stopEvents()
     invalidate()
   })
 
   options.runtime.onHide(() => {
+    stopEvents()
     invalidate()
   })
 
   options.runtime.onShow(() => {
     if (!ready) return
+    startAccountEvents()
     if (options.shouldSkipRefresh()) return
     void refresh(true)
   })

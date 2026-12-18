@@ -11,6 +11,7 @@ from threading import Lock
 from typing import Any
 
 from services.account_data import AccountArchive, group_paths, profile
+from services.account_events import account_events
 from services.config import DATA_DIR, config
 from services.log_service import (
     LOG_TYPE_ACCOUNT,
@@ -92,6 +93,7 @@ class AccountService:
 
     def _save_accounts(self) -> None:
         self.storage.save_accounts(list(self._accounts.values()))
+        account_events.publish()
 
     def account_profiles(self, ids: set[str] | None = None) -> list[dict]:
         with self._lock:
@@ -663,6 +665,7 @@ class AccountService:
             updated[key] = normalized
             self.storage.save_accounts(list(updated.values()))
             self._accounts = updated
+            account_events.publish()
             for old in matching:
                 if old != key:
                     self._token_aliases[old] = key
@@ -733,6 +736,7 @@ class AccountService:
         self._token_aliases = {
             old: new for old, new in self._token_aliases.items() if old not in targets and new not in targets
         }
+        account_events.publish()
 
     def delete_accounts(self, tokens: list[str], return_items: bool = True, *, archive: bool = True) -> dict:
         target_set = set(token for token in tokens if token)

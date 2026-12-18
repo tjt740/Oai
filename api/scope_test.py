@@ -15,7 +15,7 @@ class AccountScopeTests(unittest.TestCase):
         client = TestClient(create_app())
         paths = client.get("/openapi.json").json()["paths"]
         for path in ("/api/accounts", "/api/batch-login", "/api/accounts/row-summary",
-                     "/api/accounts/refresh-key", "/api/proxy/defaults", "/api/accounts/overview"):
+                     "/api/accounts/refresh-key", "/api/accounts/events", "/api/proxy/defaults", "/api/accounts/overview"):
             self.assertIn(path, paths)
         removed = ("/api/runtime-logs", "/api/settings",
                    "/v1/", "/api/register", "/api/checkout", "/api/icloud", "/api/cpa",

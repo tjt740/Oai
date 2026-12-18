@@ -4,14 +4,15 @@ import asyncio
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.batch_login import BatchLoginAccount, BatchLoginRequest, _run_batch_login
 from api.support import require_admin
 from services.account_directory import AccountSortField, directory_sort_value, matches_directory, network_record, search_terms
+from services.account_events import account_events
 from services.account_service import account_service
 from services.balance_refresh import balance_refresh
 from services.account_status import (
@@ -422,6 +423,26 @@ def _headless_reauthorize(account: dict[str, Any], body: AccountAPIKeyRequest) -
 
 def create_router() -> APIRouter:
     router = APIRouter()
+
+    @router.get("/api/accounts/events")
+    async def account_change_events(request: Request, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+
+        async def stream():
+            revision = account_events.snapshot()
+            yield f'event: ready\ndata: {{"revision":{revision}}}\n\n'
+            while not await request.is_disconnected():
+                changed = await run_in_threadpool(account_events.wait_for_change, revision, 15)
+                if changed == revision:
+                    yield ': keepalive\n\n'
+                    continue
+                revision = changed
+                yield f'event: accounts\ndata: {{"revision":{revision}}}\n\n'
+
+        return StreamingResponse(stream(), media_type='text/event-stream', headers={
+            'Cache-Control': 'no-cache, no-transform',
+            'X-Accel-Buffering': 'no',
+        })
 
     @router.get("/api/accounts")
     async def get_accounts(
