@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 import apiClient, { getAuthToken } from '@/api/client'
 import { useToast } from '@/composables/useToast'
@@ -24,9 +24,13 @@ export interface LoginResult {
   session_token?: string
   cookie_header?: string
   imported?: boolean
+  import_error?: string
+  saved_account_id?: string
+  profile_error?: string
 }
 export interface LoginTask {
   id: string
+  has_input?: boolean
   status: 'running' | 'completed'
   total: number
   completed: number
@@ -38,8 +42,17 @@ export interface LoginTask {
   finished_at: number | null
   items: { index: number; email: string; state: 'pending' | 'running' | 'success' | 'failed'; result: LoginResult | null }[]
 }
+type BannerMode = 'expanded' | 'collapsed' | 'hidden'
+const bannerStorageKey = 'batch-login.banner'
 export const useBatchLoginStore = defineStore('batch-login', () => {
+  const draft = reactive({
+    input: '', proxy: window.localStorage.getItem('batch-login.proxy') || '', concurrency: 5,
+    accountProxyOverrides: {} as Record<string, string>,
+    accountProxyDrafts: {} as Record<string, string>,
+    accountProxyErrors: {} as Record<string, string>,
+  })
   const task = ref<LoginTask | null>(null)
+  const bannerMode = ref<BannerMode>('expanded')
   const submitting = ref(false)
   const importBusy = ref(false)
   const syncError = ref('')
@@ -51,21 +64,36 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
   let ownerToken = ''
   let generation = 0
 
+  function restoreBanner(taskId?: string) {
+    bannerMode.value = 'expanded'
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(bannerStorageKey) || 'null')
+      if (taskId && saved?.id === taskId && ['expanded', 'collapsed', 'hidden'].includes(saved.mode)) {
+        bannerMode.value = saved.mode
+      }
+    } catch { /* Display preferences are optional when browser storage is unavailable. */ }
+  }
+  function setBannerMode(mode: BannerMode) {
+    bannerMode.value = mode
+    try {
+      if (task.value) sessionStorage.setItem(bannerStorageKey, JSON.stringify({ id: task.value.id, mode }))
+    } catch { /* Keep the current page usable without browser storage. */ }
+  }
   function reset() {
     generation++
     clearTimeout(timer)
     task.value = null
+    bannerMode.value = 'expanded'
+    try { sessionStorage.removeItem(bannerStorageKey) } catch { /* Browser storage is optional. */ }
+    Object.assign(draft, { input: '', proxy: '', concurrency: 5,
+      accountProxyOverrides: {}, accountProxyDrafts: {}, accountProxyErrors: {} })
     syncError.value = ''
     submitting.value = false
     importBusy.value = false
     ownerToken = ''
   }
   function apply(next: LoginTask | null) {
-    if (next?.id === task.value?.id) {
-      for (const item of next?.items || []) {
-        if (item.result && task.value?.items[item.index]?.result?.imported) item.result.imported = true
-      }
-    }
+    if (next?.id !== task.value?.id) restoreBanner(next?.id)
     const finished = task.value?.id === next?.id && task.value?.status === 'running' && next?.status === 'completed'
     task.value = next
     now.value = Date.now()
@@ -108,7 +136,8 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
     return polling
   }
   async function start(body: unknown) {
-    if (busy.value) return
+    if (busy.value || importBusy.value) return
+    submitting.value = true
     if (polling) await polling
     clearTimeout(timer)
     ownerToken = getAuthToken()
@@ -127,8 +156,21 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
       if (!task.value || task.value.status !== 'running') throw e
     } finally { submitting.value = false }
   }
+  async function retryImport() {
+    if (!task.value || importBusy.value) return
+    const taskId = task.value.id
+    const version = generation
+    const token = getAuthToken()
+    importBusy.value = true
+    try {
+      const next = await apiClient.post<unknown, LoginTask>('/api/batch-login/tasks/' + taskId + '/import', {}, { timeout: 120000 })
+      if (version === generation && token === getAuthToken() && task.value?.id === taskId) apply(next)
+    } catch (error) {
+      if (version === generation) useToast().error(hideLinks(error instanceof Error ? error.message : '保存失败，请重试'))
+    } finally { if (version === generation) importBusy.value = false }
+  }
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && task.value?.status === 'running') void sync()
   })
-  return { task, busy, importBusy, results, syncError, now, start, sync, reset }
+  return { draft, task, bannerMode, setBannerMode, busy, importBusy, results, syncError, now, start, sync, reset, retryImport }
 })

@@ -2,12 +2,16 @@
   <div class="ac-api-field" :data-field="field">
     <span v-if="labelled" class="ac-api-label">{{ ACCOUNT_COLUMN_MAP[field].label }}</span>
     <AccountKeyTools v-if="field === 'api_key'" :item="item" @copy="(value, label) => emit('copy', value, label)" />
-    <template v-else>
+    <div v-else class="flex items-center gap-1">
       <span v-if="amount === '未读取' || amount === '未知'" class="ac-unknown">{{ amount }}</span>
       <AccountCopyCell v-else :value="amount" :label="ACCOUNT_COLUMN_MAP[field].label" full
         :class="field === 'api_balance' ? 'ac-balance' : 'ac-granted'"
         @click.stop @copy="emit('copy', $event, ACCOUNT_COLUMN_MAP[field].label)" />
-    </template>
+      <BalanceRefreshButton v-if="field === 'api_balance'" :item="item" />
+    </div>
+    <span v-if="field === 'api_balance' && item.openai_api_key?.last_error" class="ac-api-secondary balance-error"
+      :title="'刷新失败，保留上次成功记录 · ' + item.openai_api_key.last_error">刷新失败</span>
+    <span v-if="field === 'api_balance' && checkedAt" class="ac-api-secondary balance-update" :title="'最近成功查询 ' + checkedAt">更新 {{ checkedAt.slice(5) }}</span>
     <span v-if="secondary" class="ac-api-secondary" :title="secondary"
       :class="{ 'ac-used': field === 'api_quota' && item.openai_api_key?.total_used != null }">{{ secondaryLabel }}</span>
   </div>
@@ -18,14 +22,19 @@ import { computed } from 'vue'
 import type { Account } from '@/api/accounts'
 import { ACCOUNT_COLUMN_MAP, type ApiColumnKey } from './accountColumns'
 import AccountKeyTools from './AccountKeyTools.vue'
+import BalanceRefreshButton from './BalanceRefreshButton.vue'
 import AccountCopyCell from './AccountCopyCell.vue'
 import {
   openAIAPIKeyBalanceText, openAIAPIKeyCreditExpiryText,
-  openAIAPIKeyExpiryText,
+  openAIAPIKeyExpiryText, formatAccountDate,
 } from './viewUtils'
 
 const props = defineProps<{ item: Account; field: ApiColumnKey; labelled?: boolean; separateExpiry?: boolean }>()
 const emit = defineEmits<{ copy: [value: string, label: string] }>()
+const checkedAt = computed(() => {
+  const stamp = props.item.openai_api_key?.last_checked_at
+  return stamp ? formatAccountDate(Date.parse(stamp) / 1000) : ''
+})
 const amount = computed(() => {
   return openAIAPIKeyBalanceText(props.item, props.field === 'api_quota' ? 'total_granted' : 'balance')
 })
@@ -42,3 +51,8 @@ const secondary = computed(() => {
 })
 const secondaryLabel = computed(() => secondary.value.replace(/ \d{2}:\d{2} 到期$/, ' 到期'))
 </script>
+
+<style scoped>
+.balance-update{font-size:11px;white-space:nowrap}
+.balance-error{color:#bf4242}
+</style>

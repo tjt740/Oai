@@ -9,11 +9,7 @@
         @click="emit('copy', summary?.api_key || '', 'API Key')"><AccountIcon name="copy" :size="14" /></button>
       <button class="ac-icon" :class="{ 'ac-key-error': summary?.last_error }" aria-label="查看 Key 详情"
         title="查看完整 Key、额度和最近检查时间" @click="showPanel"><AccountIcon name="eye" :size="15" /></button>
-      <button class="ac-icon" :disabled="busy || item.is_demo || (!item.email && !item.user_id)"
-        :aria-busy="busy" aria-label="刷新该行记录" title="向上游查询该账号最新 API 余额和额度"
-        @click="actions.reload(item)">
-        <AccountIcon name="refresh" :size="14" :class="{ 'animate-spin': busy }" />
-      </button>
+      <BalanceRefreshButton :item="item" />
     </div>
     <dialog v-if="open" ref="panel" @close="open = false" class="ac-surface ac-picker ac-key-panel" aria-label="API Key 详情"
       @click.self="panel?.close()" @keydown.esc.stop>
@@ -43,11 +39,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import type { Account } from '@/api/accounts'
 import AccountCopyCell from './AccountCopyCell.vue'
 import AccountIcon from './AccountIcon.vue'
-import { summaryActions } from './accountSummary'
+import BalanceRefreshButton from './BalanceRefreshButton.vue'
 import {
   accountPrimaryText, formatAccountDate, openAIAPIKeyBalanceText,
   openAIAPIKeyCreditExpiryText, openAIAPIKeyExpiryText, openAIAPIKeyPreviewText, openAIAPIKeyText,
@@ -62,8 +58,6 @@ async function showPanel() {
   await nextTick()
   panel.value?.showModal()
 }
-const actions = inject(summaryActions)!
 const summary = computed(() => props.item.openai_api_key)
-const busy = computed(() => actions.busy(props.item))
 const checkedAt = computed(() => formatAccountDate(Date.parse(summary.value?.last_checked_at || '') / 1000))
 </script>

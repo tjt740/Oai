@@ -11,6 +11,9 @@ class RoutesTests(unittest.TestCase):
         self.tasks = patch.object(batch_login, 'login_tasks', LoginTasks())
         self.tasks.start()
         self.addCleanup(self.tasks.stop)
+        self.persist = patch.object(batch_login, 'persist_login_result')
+        self.persist.start()
+        self.addCleanup(self.persist.stop)
         app = FastAPI()
         app.include_router(batch_login.create_router())
         self.client = TestClient(app)
@@ -42,6 +45,17 @@ class RoutesTests(unittest.TestCase):
         with patch('api.batch_login.require_admin', return_value={'id':'b','role':'admin'}):
             self.assertEqual(self.client.get('/api/batch-login/tasks/'+key).status_code,404)
 
+    def test_batch_limit_is_500(self):
+        accounts = [{'email': f'person-{index}@example.invalid', 'password': 'test-only'} for index in range(500)]
+        with patch('api.batch_login.require_admin', return_value={'id': 'a', 'role': 'admin'}):
+            with patch.object(batch_login.login_tasks, 'start', return_value={'id': 'batch-500'}) as start:
+                response = self.client.post('/api/batch-login/tasks', json={'accounts': accounts})
+                self.assertEqual(response.status_code, 202, response.text)
+                self.assertEqual(len(start.call_args.args[1].accounts), 500)
+            accounts.append({'email': 'person-500@example.invalid', 'password': 'test-only'})
+            response = self.client.post('/api/batch-login/tasks', json={'accounts': accounts})
+            self.assertEqual(response.status_code, 422)
+
     def test_hotmail_credentials_validation(self):
         with patch('api.batch_login.require_admin', return_value={'id': 'a', 'role': 'admin'}):
             base = {'email': 'person@example.invalid', 'client_id': 'client-id'}
@@ -62,3 +76,52 @@ class RoutesTests(unittest.TestCase):
                 response = self.client.post('/api/batch-login/tasks', json={'accounts': [complete]})
                 self.assertEqual(response.status_code, 202, response.text)
                 self.assertNotIn('refresh-token', str(response.json()))
+
+    def test_original_input_scoped_and_failure_rows_keep_input_order(self):
+        text = 'same@example.invalid----first-test-password\n\nsame@example.invalid----second-test-password'
+        body = {
+            'accounts': [
+                {'email': 'same@example.invalid', 'password': 'first-test-password'},
+                {'email': 'same@example.invalid', 'password': 'second-test-password'},
+            ],
+            'source_text': text,
+            'proxy': 'socks5://test-user:test-pass@127.0.0.1:1080',
+            'concurrency': 2,
+        }
+        def runner(request):
+            return {'results': [{'ok': request.accounts[0].password == 'first-test-password', 'duration_ms': 1}]}
+        with patch('api.batch_login.require_admin', return_value={'id': 'a', 'role': 'admin'}):
+            with patch.object(batch_login, '_run_batch_login', side_effect=runner):
+                response = self.client.post('/api/batch-login/tasks', json=body)
+                self.assertEqual(response.status_code, 202)
+                key = response.json()['id']
+                for _ in range(100):
+                    progress = self.client.get('/api/batch-login/tasks/' + key)
+                    if progress.json()['status'] == 'completed': break
+                    time.sleep(.01)
+            self.assertTrue(progress.json()['has_input'])
+            self.assertNotIn('password', progress.text)
+            self.assertNotIn('source_text', progress.text)
+            source = self.client.get('/api/batch-login/tasks/' + key + '/input')
+            self.assertEqual(source.json()['text'], text)
+            self.assertIn('no-store', source.headers['cache-control'])
+            self.assertEqual(source.json()['proxy'], body['proxy'])
+            failed = self.client.get('/api/batch-login/tasks/' + key + '/input?failed_only=true')
+            self.assertEqual(failed.json()['count'], 1)
+            self.assertEqual(failed.json()['text'], 'same@example.invalid----second-test-password')
+            original = batch_login.login_tasks.tasks[key]['input']
+            original['source_text'] = '[{"email":"same@example.invalid","password":"first-test-password"},{"email":"same@example.invalid","password":"second-test-password"}]'
+            import json
+            failed = self.client.get('/api/batch-login/tasks/' + key + '/input?failed_only=true')
+            self.assertEqual(json.loads(failed.json()['text']), [{'email': 'same@example.invalid', 'password': 'second-test-password'}])
+            original['source_text'] = ''
+            normalized = self.client.get('/api/batch-login/tasks/' + key + '/input?failed_only=true').json()
+            self.assertEqual(json.loads(normalized['text'])[0]['password'], 'second-test-password')
+        with patch('api.batch_login.require_admin', return_value={'id': 'b', 'role': 'admin'}):
+            self.assertEqual(self.client.get('/api/batch-login/tasks/' + key + '/input').status_code, 404)
+        self.assertEqual(self.client.get('/api/batch-login/tasks/' + key + '/input').status_code, 401)
+        with patch('api.batch_login.require_admin', return_value={'id': 'a', 'role': 'admin'}):
+            batch_login.login_tasks.tasks[key].pop('input')
+            self.assertFalse(self.client.get('/api/batch-login/tasks/' + key + '/input').json()['available'])
+            batch_login.login_tasks.tasks[key]['finished_at'] = time.time() - 3601
+            self.assertEqual(self.client.get('/api/batch-login/tasks/' + key + '/input').status_code, 404)

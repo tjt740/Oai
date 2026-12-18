@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -285,6 +286,12 @@ class OpenAIAPIKeyService:
             for identity, row in records.items() if isinstance(row, dict)
         }
 
+    def directory_summaries(self) -> dict[str, dict[str, Any]]:
+        """Use one snapshot for filtering, ordering and rendering an account page."""
+        with self._lock:
+            records = self._read()
+        return {identity: self.summary(record) for identity, record in records.items() if isinstance(record, dict)}
+
     def directory_labels(self, *, include_keys: bool = False) -> dict[str, dict[str, Any]]:
         """Read the archive once for a directory query, retaining only display values."""
         with self._lock:
@@ -497,6 +504,9 @@ class OpenAIAPIKeyService:
                 if response.status_code != 200:
                     raise OpenAIAPIKeyError(f"API 余额读取失败：{self._response_error(response)}")
                 credits = self._response_json(response)
+                available = credits.get("total_available")
+                if type(available) not in (int, float) or not math.isfinite(available):
+                    raise OpenAIAPIKeyError("API 余额响应缺少有效金额，保留上次成功记录")
                 record = self._update(identity, {
                     "organization_id": organization_id,
                     "project_id": project_id,

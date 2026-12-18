@@ -172,6 +172,7 @@ type AccountImportPayload = Record<string, unknown>
 type AccountImportOptions = {
   refresh?: boolean
   returnItems?: boolean
+  duplicateMode?: 'skip' | 'overwrite'
 }
 type AccountImportCleanupResponse = {
   checked?: number
@@ -206,7 +207,9 @@ function toTimestampSeconds(value: unknown): number {
   }
   const raw = cleanString(value)
   if (!raw) return 0
-  const parsed = Date.parse(raw.replace(' ', 'T'))
+  // The account store writes UTC timestamps even when it omits the offset.
+  const iso = raw.replace(' ', 'T')
+  const parsed = Date.parse(/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso) ? iso + 'Z' : iso)
   return Number.isNaN(parsed) ? 0 : Math.floor(parsed / 1000)
 }
 
@@ -352,7 +355,14 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
   }
 }
 
-export type AccountListParams = {
+export type AccountSortField =
+  | 'api_quota' | 'api_balance' | 'api_used'
+  | 'created_at' | 'recharge_time' | 'claim_available_at' | 'claim_countdown'
+  | 'last_checked_at' | 'credit_expiry' | 'key_expiry'
+
+export type AccountSort = { sort_by: AccountSortField; sort_order: 'asc' | 'desc' }
+
+export type AccountListParams = Partial<AccountSort> & {
   page?: number
   page_size?: number
   keyword?: string
@@ -656,6 +666,7 @@ export const accountsApi = {
         accounts: Array<Record<string, unknown>>
         refresh?: boolean
         return_items?: boolean
+        duplicate_mode?: 'skip' | 'overwrite'
       },
       BackendAccountMutationResponse
     >('/api/accounts', {
@@ -663,6 +674,7 @@ export const accountsApi = {
       accounts,
       refresh: options.refresh ?? true,
       return_items: options.returnItems ?? false,
+      duplicate_mode: options.duplicateMode ?? 'overwrite',
     })
     return {
       status: 'ok',

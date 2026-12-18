@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import apiClient from '@/api/client'
+import { useBalanceRefreshStore } from '@/stores/balanceRefresh'
+import BalanceRefreshProgress from './accounts/BalanceRefreshProgress.vue'
+import AccountIcon from './accounts/AccountIcon.vue'
+const balanceRefresh = useBalanceRefreshStore()
 
 type AmountField = 'total_granted' | 'total_used' | 'balance'
 type Row = {
@@ -69,8 +73,9 @@ function planTone(plan: string) {
   return ''
 }
 
+let reloadRequested = false
 async function load() {
-  if (loading.value) return
+  if (loading.value) { reloadRequested = true; return }
   loading.value = true
   try {
     report.value = await apiClient.get<never, Overview>('/api/accounts/overview')
@@ -79,6 +84,7 @@ async function load() {
     failed.value = true
   } finally {
     loading.value = false
+    if (reloadRequested) { reloadRequested = false; void load() }
   }
 }
 
@@ -104,6 +110,15 @@ onUnmounted(() => {
       <button type="button" :disabled="loading" @click="load">重新加载</button>
     </div>
     <template v-if="report && totals">
+      <div class="flex justify-end">
+        <button class="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
+          :disabled="balanceRefresh.busy || balanceRefresh.rows.size > 0 || !totals.count"
+          title="查询全部账号的实际 API 余额，并更新统计" @click="balanceRefresh.start()">
+          <AccountIcon name="refresh" :size="15" :class="{ 'animate-spin': balanceRefresh.busy }" />
+          {{ balanceRefresh.busy ? '正在刷新余额…' : '刷新全部余额' }}
+        </button>
+      </div>
+      <BalanceRefreshProgress class="!m-0" @updated="load" />
       <section class="panel stats" aria-label="账号汇总">
         <div>
           <span>账号总数</span>

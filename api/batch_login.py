@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from api.support import require_admin
 from services.account_directory import login_ip, login_socks5
 from services.background_tasks import LoginTasks
+from services.batch_import import persist_login_result
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -38,9 +39,10 @@ class BatchLoginAccount(BaseModel):
 
 
 class BatchLoginRequest(BaseModel):
-    accounts: list[BatchLoginAccount] = Field(default_factory=list, max_length=30)
+    accounts: list[BatchLoginAccount] = Field(default_factory=list, max_length=500)
     proxy: str = ""
     concurrency: int = Field(default=5, ge=1, le=30)
+    source_text: str = Field(default="", max_length=4_000_000)
 
 
 def _login_service_ready() -> bool:
@@ -116,7 +118,7 @@ def _run_batch_login(body: BatchLoginRequest) -> dict[str, Any]:
         _validate_login_account(account, index)
 
     _ensure_login_service()
-    payload = json.dumps(body.model_dump(), ensure_ascii=False).encode("utf-8")
+    payload = json.dumps(body.model_dump(exclude={"source_text"}), ensure_ascii=False).encode("utf-8")
     upstream_request = request.Request(
         f"{LOGIN_BASE_URL}/api/login",
         data=payload,
@@ -174,12 +176,32 @@ def create_router() -> APIRouter:
             raise HTTPException(400, detail={'error': '请先输入至少一个账号'})
         for index, account in enumerate(body.accounts, start=1):
             _validate_login_account(account, index)
-        return login_tasks.start(str(identity.get('id') or 'admin'), body, _run_batch_login)
+        return login_tasks.start(str(identity.get('id') or 'admin'), body, _run_batch_login,
+                                 lambda result: persist_login_result(result, str(identity.get('name') or '管理员')))
+
+    @router.post('/api/batch-login/tasks/{task_id}/import')
+    async def retry_import(task_id: str, authorization: str | None = Header(default=None)):
+        identity = require_admin(authorization)
+        task = await run_in_threadpool(
+            login_tasks.retry_import, task_id, str(identity.get('id') or 'admin'),
+            lambda result: persist_login_result(result, str(identity.get('name') or '管理员')),
+        )
+        if task is None:
+            raise HTTPException(404, detail={'error': '任务已过期或服务已重启'})
+        return task
 
     @router.get('/api/batch-login/tasks/latest')
     async def latest_task(authorization: str | None = Header(default=None)):
         identity = require_admin(authorization)
         return {'task': login_tasks.latest(str(identity.get('id') or 'admin'))}
+
+    @router.get('/api/batch-login/tasks/{task_id}/input')
+    async def task_input(task_id: str, failed_only: bool = False, authorization: str | None = Header(default=None)):
+        identity = require_admin(authorization)
+        source = login_tasks.get_input(task_id, str(identity.get('id') or 'admin'), failed_only)
+        if source is None:
+            raise HTTPException(404, detail={'error': '任务已过期或服务已重启，原始输入已不在当前任务中'})
+        return source
 
     @router.get('/api/batch-login/tasks/{task_id}')
     async def read_task(task_id: str, authorization: str | None = Header(default=None)):

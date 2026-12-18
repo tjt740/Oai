@@ -9,9 +9,15 @@
                 :checked="allSelected" :indeterminate="someSelected" :disabled="!selectable.length"
                 @change="emit('toggleAll', !allSelected)" />
             </th>
-            <th v-for="column in columns" :key="column.key" :data-column-key="column.key"
-              :style="{ width: columnWidth(column) }">
-              {{ column.label }}
+            <th v-for="{ column, sortable, direction, next } in headers" :key="column.key"
+              :data-column-key="column.key" :style="{ width: columnWidth(column) }"
+              :aria-sort="direction ? (direction === 'asc' ? 'ascending' : 'descending') : undefined">
+              <button v-if="sortable" type="button" class="ac-sort-heading"
+                :title="next ? (next.sort_order === 'asc' ? '按此列升序排列' : '按此列降序排列') : '恢复默认排序'"
+                @click="emit('update:sort', next)">
+                {{ column.label }}<AccountIcon :name="direction ?? 'sort'" :size="15" />
+              </button>
+              <template v-else>{{ column.label }}</template>
             </th>
             <th class="ac-action-head">
               <div class="ac-row-tools">
@@ -101,7 +107,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import type { Account } from '@/api/accounts'
+import type { Account, AccountSort } from '@/api/accounts'
 import ModalShell from '@/components/ai/ModalShell.vue'
 import { getJsonPreference, preferenceKeys, setJsonPreference } from '@/lib/preferences'
 import AccountAvatar from './AccountAvatar.vue'
@@ -117,10 +123,12 @@ import {
   type AccountColumnKey, type AccountColumnDefinition,
 } from './accountColumns'
 import type { AccountsViewMode } from './accountPageLifecycleRuntime'
+import { isSortField, nextColumnSort } from './accountSort'
 import { accountPrimaryText, accountTypeText, openAIAPIKeyBalanceText, openAIAPIKeyPreviewText, statusCategory, statusText } from './viewUtils'
 
 const props = defineProps<{
   items: Account[]
+  sort: AccountSort | null
   mode: AccountsViewMode
   groupLabel: (id?: string) => string
   allSelected: boolean
@@ -130,6 +138,7 @@ const props = defineProps<{
   rechargeBusyId: string
 }>()
 const emit = defineEmits<{
+  'update:sort': [sort: AccountSort | null]
   toggle: [id: string, checked?: boolean]
   toggleAll: [checked: boolean]
   edit: [item: Account]
@@ -226,6 +235,16 @@ const visible = ref(Array.isArray(stored)
   : [...DEFAULT_VISIBLE_COLUMNS])
 const visibleKeys = computed(() => order.value.filter(key => visible.value.includes(key)))
 const columns = computed(() => visibleKeys.value.map(key => ACCOUNT_COLUMN_MAP[key]))
+const headers = computed(() => columns.value.map(column => {
+  const key = column.key
+  const sortable = isSortField(key)
+  return {
+    column,
+    sortable,
+    direction: props.sort?.sort_by === key ? props.sort.sort_order : undefined,
+    next: sortable ? nextColumnSort(props.sort, key) : null,
+  }
+}))
 const actionWidth = computed(() => width.value < 422 ? 64 : 118)
 const tableMinWidth = computed(() => 46 + actionWidth.value + columns.value.reduce((sum, column) => sum + column.width, 0))
 

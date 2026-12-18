@@ -93,7 +93,7 @@ func handleWebLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req webLoginRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
 		writeWebJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 格式错误: " + err.Error()})
 		return
 	}
@@ -101,8 +101,8 @@ func handleWebLogin(w http.ResponseWriter, r *http.Request) {
 		writeWebJSON(w, http.StatusBadRequest, map[string]any{"error": "账号列表为空"})
 		return
 	}
-	if len(req.Accounts) > 30 {
-		writeWebJSON(w, http.StatusBadRequest, map[string]any{"error": "单次最多 30 个账号"})
+	if len(req.Accounts) > 500 {
+		writeWebJSON(w, http.StatusBadRequest, map[string]any{"error": "单次最多 500 个账号"})
 		return
 	}
 	for i := range req.Accounts {

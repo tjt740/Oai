@@ -1,6 +1,7 @@
 <template>
   <div class="relative">
     <section class="ac-surface ac-workspace" aria-label="账号管理">
+      <LoginProgress @view="viewLoginProgress" />
       <div class="ac-top">
         <nav class="ac-tabs" aria-label="筛选账号状态">
           <button v-for="option in statusFilterOptions" :key="option.value"
@@ -15,6 +16,11 @@
           <AccountBulkBar v-if="selectedCount && !listError" :selected-count="selectedCount"
             :busy="batchBusy || loading" :busy-label="batchActionLabel"
             :items="batchMenuItems" @select="handleBatchAction" @clear="clearSelection" />
+          <button class="ac-balance-refresh" :disabled="balanceRefresh.busy || balanceRefresh.rows.size > 0 || !accountAllTotal"
+            title="查询全部账号的实际 API 余额，不受搜索和分页限制" @click="balanceRefresh.start()">
+            <AccountIcon name="refresh" :class="{ 'animate-spin': balanceRefresh.busy }" :size="15" />
+            {{ balanceRefresh.busy ? '正在刷新余额…' : '刷新全部余额' }}
+          </button>
           <AccountManageMenu :items="manageMenu" @select="manage"
             :selected="pagedAccounts.filter(row => isSelected(row.id))"
             :filters="{ keyword: keyword.trim(), status: statusFilter, group_id: groupFilter }"
@@ -36,20 +42,32 @@
         <div class="ac-group-select">
           <GroupedSelectMenu v-model="groupFilter" :options="groupFilterOptions" aria-label="账号组筛选" block />
         </div>
-        <button v-if="hasFilters" class="ac-clear" @click="clearFilters">清空筛选</button>
-        <div class="ac-views" role="group" aria-label="切换视图">
-          <button v-for="view in views" :key="view.id" :aria-pressed="viewMode === view.id"
-            :title="view.title" @click="setViewMode(view.id)">
-            <AccountIcon :name="view.id" />{{ view.label }}
+        <div class="ac-sort" :class="{ 'ac-sorted': sort }">
+          <GroupedSelectMenu :model-value="sort?.sort_by ?? ''" :options="accountSortOptions"
+            aria-label="账号排序" @update:model-value="selectSort" />
+          <button v-if="sort" type="button" class="ac-sort-direction"
+            :title="sort.sort_order === 'desc' ? '切换为升序' : '切换为降序'"
+            @click="sort = reverseSort(sort)">
+            <AccountIcon :name="sort.sort_order" :size="15" />
+            {{ sort.sort_order === 'desc' ? '降序' : '升序' }}
           </button>
         </div>
-        <button class="ac-icon ac-reload" :disabled="loading || batchBusy" aria-label="刷新列表"
-          title="刷新列表" @click="loadData()">
-          <AccountIcon name="refresh" :class="{ 'animate-spin': loading }" />
-        </button>
+        <button v-if="hasFilters" class="ac-clear" @click="clearFilters">清空筛选</button>
+        <div class="ac-view-tools">
+          <div class="ac-views" role="group" aria-label="切换视图">
+            <button v-for="view in views" :key="view.id" :aria-pressed="viewMode === view.id"
+              :title="view.title" @click="setViewMode(view.id)">
+              <AccountIcon :name="view.id" />{{ view.label }}
+            </button>
+          </div>
+          <button class="ac-icon ac-reload" :disabled="loading || batchBusy" aria-label="刷新列表"
+            title="重新加载已保存的列表记录" @click="loadData()">
+            <AccountIcon name="refresh" :class="{ 'animate-spin': loading }" />
+          </button>
+        </div>
       </div>
 
-      <LoginProgress @view="viewLoginProgress" />
+      <BalanceRefreshProgress @updated="loadData({ silentErrorToast: true })" />
 
       <div v-if="listError" class="ac-empty" role="alert">
         <strong>账号加载失败</strong>
@@ -62,7 +80,7 @@
         <button v-if="hasFilters" class="ac-clear" @click="clearFilters">清空筛选</button>
         <span v-else>通过「添加账号」手动添加或导入账号。</span>
       </div>
-      <AccountResults v-else :items="pagedAccounts" :mode="viewMode"
+      <AccountResults v-else v-model:sort="sort" :items="pagedAccounts" :mode="viewMode"
         :aria-busy="loading" :inert="loading || undefined" :all-selected="allVisibleSelected" :is-selected="isSelected"
         :api-key-busy-id="apiKeyBusyId" :api-key-auto-busy-id="apiKeyAutoBusyId" :recharge-busy-id="rechargeBusyId"
         :group-label="accountGroupLabel" @toggle="toggleSelect" @toggle-all="toggleSelectAllVisible"
@@ -74,6 +92,30 @@
         :total-count="accountListTotal" :page-size-options="pageSizeOptions" :custom-page-size-max="maxPageSize"
         unit="个账号" :disabled="loading" />
     </section>
+
+    <ModalShell :open="showLoginDetails" max-width="68rem" placement="end" :z-index="125"
+      panel-class="flex h-[calc(100dvh-32px)] max-h-[calc(100dvh-32px)] flex-col"
+      @close="showLoginDetails = false">
+      <ModalHeader title="本批账号详情" :show-close="false">
+        <template #actions>
+          <button type="button" class="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted"
+            aria-label="关闭" @click="showLoginDetails = false">
+            <AccountIcon name="close" :size="16" />
+          </button>
+        </template>
+      </ModalHeader>
+      <div class="ac-surface scrollbar-slim flex-1 overflow-y-auto p-4">
+        <template v-if="activeLoginTask">
+          <LoginProgress detail @view="loginDetailFilter = $event" />
+          <LoginAccountDetails v-model:filter="loginDetailFilter" :task="activeLoginTask" />
+          <button v-if="activeLoginTask.items.some(item => item.result?.import_error)" type="button"
+            class="ac-clear mt-3" :disabled="batchLoginStore.importBusy" @click="batchLoginStore.retryImport()">
+            {{ batchLoginStore.importBusy ? '正在保存…' : '重试保存未导入账号' }}
+          </button>
+        </template>
+        <p v-else class="text-muted-foreground">当前任务已结束或过期</p>
+      </div>
+    </ModalShell>
 
     <ModalShell
       :open="showBatchLoginDrawer"
@@ -87,14 +129,12 @@
     >
       <ModalHeader
         title="协议登录"
-        :subtitle="batchLoginBusy ? '关闭抽屉后继续处理，可随时查看进度。' : '粘贴账号后可逐行设置代理，登录成功再导入账号池。'"
+        :subtitle="batchLoginBusy ? '关闭抽屉后继续处理，可随时查看进度。' : '粘贴账号并分配 IP，完成后自动导入账号管理。'"
         @close="closeBatchLoginDrawer"
       />
       <div class="scrollbar-slim flex-1 overflow-y-auto p-4 sm:p-5">
         <BatchLogin
           v-if="batchLoginMounted"
-          :filter="batchLoginFilter"
-          @close="closeBatchLoginDrawer"
           @imported="handleBatchLoginImported"
         />
       </div>
@@ -693,10 +733,15 @@ import AccountIcon from './accounts/AccountIcon.vue'
 import AccountManageMenu from './accounts/AccountManageMenu.vue'
 import BatchLogin from './BatchLogin.vue'
 import LoginProgress from './accounts/LoginProgress.vue'
+import LoginAccountDetails from './accounts/LoginAccountDetails.vue'
+import type { Filter as BatchDetailFilter } from './accounts/batchDetails'
+import BalanceRefreshProgress from './accounts/BalanceRefreshProgress.vue'
+import { useBalanceRefreshStore } from '@/stores/balanceRefresh'
 import { useBatchLoginStore } from '@/stores/batchLogin'
 import { storeToRefs } from 'pinia'
 import './accounts/accounts.css'
 import { useAccountsPage } from './accounts/useAccountsPage'
+import { accountSortOptions, initialSort, isSortField, reverseSort } from './accounts/accountSort'
 import { useAccountActionMenuRuntime } from './accounts/accountActionMenuRuntime'
 import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/lib/errorMessage'
@@ -711,6 +756,7 @@ import {
 defineOptions({ name: 'Accounts' })
 
 const toast = useToast()
+const balanceRefresh = useBalanceRefreshStore()
 const apiKeyBusyId = ref('')
 const apiKeyAutoBusyId = ref('')
 const rechargeBusyId = ref('')
@@ -735,6 +781,7 @@ const {
   keyword,
   statusFilter,
   groupFilter,
+  sort,
   statusFilterOptions,
   groupFilterOptions,
   editingId,
@@ -839,12 +886,13 @@ const router = useRouter()
 const route = useRoute()
 const showBatchLoginDrawer = ref(false)
 const batchLoginStore = useBatchLoginStore()
-const { busy: batchLoginBusy } = storeToRefs(batchLoginStore)
+const { busy: batchLoginBusy, task: activeLoginTask } = storeToRefs(batchLoginStore)
+const showLoginDetails = ref(false)
+const loginDetailFilter = ref<BatchDetailFilter>('all')
 const batchLoginMounted = ref(false)
-const batchLoginFilter = ref('all')
-function viewLoginProgress(filter: string) {
-  batchLoginFilter.value = filter
-  openBatchLoginDrawer()
+function viewLoginProgress(filter: typeof loginDetailFilter.value) {
+  loginDetailFilter.value = filter
+  showLoginDetails.value = true
 }
 
 function openBatchLoginDrawer() {
@@ -861,11 +909,31 @@ function closeBatchLoginDrawer() {
   }
 }
 
+// Return to the list only when this drawer leaves its creation screen.
+// Opening an existing batch or restoring it on page load must keep the drawer open.
+watch(
+  [showBatchLoginDrawer, batchLoginBusy, () => activeLoginTask.value?.id],
+  ([open, , id], [wasOpen, wasBusy, previousId]) => {
+    if (wasBusy && !previousId && id) {
+      if (open && wasOpen) closeBatchLoginDrawer()
+    }
+  },
+)
+
 function handleBatchLoginImported() {
   void loadData({ silentErrorToast: true })
 }
 
+watch(
+  [() => activeLoginTask.value?.id, () => activeLoginTask.value?.items.filter(item => item.result?.imported).length ?? 0],
+  ([, count]) => { if (count) void loadData({ silentErrorToast: true }) },
+)
+
 function handleBatchLoginEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && showLoginDetails.value) {
+    showLoginDetails.value = false
+    return
+  }
   if (event.key === 'Escape' && showBatchLoginDrawer.value) {
     closeBatchLoginDrawer()
   }
@@ -897,6 +965,11 @@ const views = [
 ] as const
 
 const hasFilters = computed(() => Boolean(keyword.value.trim()) || statusFilter.value !== 'all' || groupFilter.value !== 'all')
+function selectSort(field: string | string[]) {
+  if (field === '') sort.value = null
+  else if (isSortField(field) && sort.value?.sort_by !== field) sort.value = initialSort(field)
+}
+
 function clearFilters() {
   keyword.value = ''
   groupFilter.value = 'all'

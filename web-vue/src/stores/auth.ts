@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { authApi } from '@/api/auth'
 import { getAuthToken } from '@/api/client'
 import { useBatchLoginStore } from './batchLogin'
+import { useBalanceRefreshStore } from './balanceRefresh'
 import type { AuthStatusResponse } from '@/types/api'
 
 type AuthRole = 'admin' | 'user' | ''
@@ -34,6 +35,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clearIdentity() {
     useBatchLoginStore().reset()
+    useBalanceRefreshStore().reset()
     isLoggedIn.value = false
     role.value = ''
     subjectId.value = ''

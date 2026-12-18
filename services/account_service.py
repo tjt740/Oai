@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import time
 import uuid
+import hashlib
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -485,6 +487,7 @@ class AccountService:
             for item in self._accounts.values()
             if remove_invalid
                and item.get("status") == "异常"
+               and not item.get("login_failed")
                and (token := item.get("access_token") or "")
         ]
         rate_limited_tokens = [
@@ -569,7 +572,7 @@ class AccountService:
             return [
                 token
                 for item in self._accounts.values()
-                if item.get("status") == "正常"
+                if item.get("status") == "正常" and not item.get("login_failed")
                    and (token := item.get("access_token") or "")
             ]
 
@@ -617,6 +620,52 @@ class AccountService:
             if (payload := self._prepare_account_payload(item)) is not None
         ]
         return self._add_account_payloads(payloads, return_items=return_items)
+
+    def save_login_result(self, result: dict, creator: str = "系统") -> dict:
+        """Persist one login outcome atomically, keeping the account's existing identity."""
+        email = str(result.get("email") or "").strip().lower()
+        if not email:
+            raise ValueError("Login result has no email")
+        ok = bool(result.get("ok"))
+        token = str(result.get("access_token") or "").strip()
+        if ok and not token:
+            raise ValueError("Successful login has no access token")
+        # Failed records use a local identifier and are excluded from token operations.
+        key = token if ok else "batch-login-failed:" + hashlib.sha256(email.encode()).hexdigest()
+        with self._lock:
+            matching = {k: v for k, v in self._accounts.items() if str(v.get("email") or "").strip().lower() == email}
+            existing = next((v for v in matching.values() if not v.get("login_failed")), next(iter(matching.values()), {}))
+            attempted_at = float(result.get("attempted_at") or time.time())
+            if float(existing.get("last_login_at") or 0) > attempted_at:
+                return dict(existing)
+            error = re.sub(r"(?:https?|socks5h?)://\S+", "[链接已隐藏]", str(result.get("error") or "登录失败"))[:1000]
+            current = dict(existing)
+            current.update(email=email, last_login_at=attempted_at, last_login_error="" if ok else error)
+            if ok:
+                for field in ("account_id", "proxy", "login_ip", "login_socks5", "login_ip_source", "login_network_at", "session_token", "cookie_header"):
+                    if result.get(field):
+                        current[field] = result[field]
+                current.update(access_token=key, type=result.get("plan") or current.get("type") or "free",
+                               status="正常", source_type="batch-login", login_failed=False,
+                               last_refresh_error=None, last_token_refresh_error=None, invalid_count=0)
+            elif not existing or existing.get("login_failed"):
+                current.update(access_token=key, status="异常", source_type="batch-login", login_failed=True,
+                               last_refresh_error=error, last_refresh_error_at=self._now())
+            else:
+                # A failed retry must not replace an existing working token or its status.
+                key = current["access_token"]
+            current.setdefault("created_by_admin", creator)
+            normalized = self._normalize_account(current)
+            if normalized is None:
+                raise ValueError("Invalid saved account")
+            updated = {k: v for k, v in self._accounts.items() if k not in matching}
+            updated[key] = normalized
+            self.storage.save_accounts(list(updated.values()))
+            self._accounts = updated
+            for old in matching:
+                if old != key:
+                    self._token_aliases[old] = key
+            return dict(normalized)
 
     def add_accounts(self, tokens: list[str], source_type: str = "web", return_items: bool = True,
                      *, created_by_admin: str = "系统") -> dict:
@@ -698,7 +747,7 @@ class AccountService:
             items = [dict(item) for item in self._accounts.values()] if return_items else []
         return {"removed": removed, "items": items}
 
-    def update_account(self, access_token: str, updates: dict, quiet: bool = False) -> dict | None:
+    def update_account(self, access_token: str, updates: dict, quiet: bool = False, *, retain: bool = False) -> dict | None:
         if not access_token:
             return None
         with self._lock:
@@ -712,7 +761,7 @@ class AccountService:
             account = self._normalize_account({**current, **next_updates, "access_token": access_token})
             if account is None:
                 return None
-            if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
+            if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts and not retain:
                 self._remove_locked({access_token: account})
                 log_service.add(LOG_TYPE_ACCOUNT, "自动移除限流账号", {"token": anonymize_token(access_token)})
                 return None
@@ -809,9 +858,14 @@ class AccountService:
         access_token: str,
         event: str = "fetch_remote_info",
         remove_invalid: bool | None = None,
+        *, retain: bool = False,
     ) -> dict[str, Any] | None:
         if not access_token:
             raise ValueError("access_token is required")
+
+        account = self.get_account(access_token)
+        if account and account.get("login_failed"):
+            return account
 
         active_token = self.refresh_access_token(access_token, event=f"{event}:preflight") or access_token
         try:
@@ -851,7 +905,7 @@ class AccountService:
             self._record_remote_check_error(active_token, event, str(exc))
             raise
         self._record_refresh_success(active_token, event)
-        updated = self.update_account(active_token, result)
+        updated = self.update_account(active_token, result, retain=True) if retain else self.update_account(active_token, result)
         if updated is not None:
             return updated
         # update_account 可能因为“自动移除限流账号”删除了远程确认限流的账号。
@@ -910,7 +964,10 @@ class AccountService:
         progress_id: str | None = None,
         remove_invalid: bool | None = None,
     ) -> dict[str, Any]:
-        access_tokens = list(dict.fromkeys(token for token in access_tokens if token))
+        access_tokens = list(dict.fromkeys(
+            token for token in access_tokens
+            if token and not (self.get_account(token) or {}).get("login_failed")
+        ))
         if not access_tokens:
             items = self.list_accounts()
             result = {"refreshed": 0, "errors": [], "items": items}

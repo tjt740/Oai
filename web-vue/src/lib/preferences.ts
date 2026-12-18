@@ -1,6 +1,7 @@
 export const preferenceKeys = {
   sidebarCollapsed: 'sidebar-collapsed',
   accountsPageSize: 'accounts-page-size',
+  accountsSort: 'accounts-sort',
   accountsVisibleColumns: 'accounts-visible-columns',
   accountsColumnOrder: 'accounts-column-order',
   systemLogLimit: 'system-log-limit',

@@ -1,0 +1,114 @@
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api import accounts
+from services.balance_refresh import BalanceRefresh
+from services.openai_api_key_service import OpenAIAPIKeyService, OpenAIAPIKeyError, account_identity
+
+
+class BalanceTests(unittest.TestCase):
+    def wait_done(self, service, owner='test'):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            value = service.latest(owner)
+            if value and value['done']:
+                return value
+            time.sleep(.005)
+        self.fail('refresh did not finish')
+
+    def test_all_1100_rows_and_failures(self):
+        service = BalanceRefresh()
+        rows = [{'email': f'account-{i}@example.invalid', 'access_token': 'private-test-token', 'n': i} for i in range(1100)]
+        calls = []
+        def refresh(row):
+            calls.append(row['n'])
+            if row['n'] % 100 == 0: raise OpenAIAPIKeyError('upstream unavailable')
+        service.start('test', rows, refresh, lambda row: {'has_platform_credentials': True}, lambda row: row)
+        done = self.wait_done(service)
+        self.assertEqual((done['total'],done['processed'],done['success'],done['failed']), (1100,1100,1089,11))
+        self.assertEqual(len(calls),1100)
+        self.assertNotIn('private-test-token',str(done))
+        self.assertIsNone(service.latest('other'))
+
+    def test_concurrency_dedup_and_missing_credentials(self):
+        service = BalanceRefresh()
+        gate = threading.Event()
+        started = threading.Event()
+        count = 0
+        mutex = threading.Lock()
+        def refresh(row):
+            nonlocal count
+            with mutex:
+                count += 1
+                if count == 3: started.set()
+            gate.wait(2)
+        rows=[{'email':str(i)} for i in range(10)]
+        first=service.start('test',rows,refresh,lambda row:{'has_platform_credentials':True},lambda row:row)
+        self.assertTrue(started.wait(1))
+        self.assertEqual(count,3)
+        self.assertEqual(service.start('test',rows,refresh,None,None)['id'],first['id'])
+        self.assertIsNone(service.latest('another'))
+        gate.set()
+        self.wait_done(service)
+        refresh = Mock()
+        service.start('test',rows,refresh,lambda row:{'has_platform_credentials':False},lambda row:row)
+        self.assertEqual(self.wait_done(service)['failed'],10)
+        refresh.assert_not_called()
+
+    def test_actual_request_zero_and_invalid_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Mock()
+            response = Mock(status_code=200)
+            session.get.return_value=response
+            service=OpenAIAPIKeyService(Path(tmp),session_factory=lambda account:session)
+            account={'email':'test@example.invalid'}
+            service._update(account_identity(account),{'balance':99.5,'last_checked_at':'previous'})
+            with patch.object(service,'_onboard',return_value=({},'test-session','test-org','test-project')):
+                for payload in ({}, {'total_available':True}, {'total_available':float('nan')}):
+                    response.json.return_value=payload
+                    with self.assertRaises(OpenAIAPIKeyError):service.refresh(account)
+                    saved=service.summary_for_account(account)
+                    self.assertEqual(saved['balance'],99.5)
+                    self.assertEqual(saved['last_checked_at'],'previous')
+                response.json.return_value={'total_available':0,'total_granted':100,'total_used':100}
+                value=service.refresh(account)['item']
+                self.assertEqual(value['balance'],0)
+                self.assertNotEqual(value['last_checked_at'],'previous')
+                self.assertEqual(value['last_error'],'')
+                self.assertEqual(session.get.call_count,4)
+                session.post.assert_not_called()
+
+
+class BalanceRoutesTests(unittest.TestCase):
+    def setUp(self):
+        app=FastAPI()
+        app.include_router(accounts.create_router())
+        self.client=TestClient(app)
+
+    def test_auth_and_full_scope(self):
+        path='/api/accounts/balances/refresh'
+        self.assertEqual(self.client.post(path).status_code,401)
+        self.assertEqual(self.client.get('/api/accounts/balances/progress').status_code,401)
+        with patch('api.support.require_identity',return_value={'role':'user'}):
+            self.assertEqual(self.client.post(path).status_code,403)
+        targets=[{'email':'a@example.invalid'},{'email':'b@example.invalid'}]
+        with patch('api.accounts.require_admin',return_value={'id':'test'}), patch.object(accounts.account_service,'list_accounts',return_value=targets), patch.object(accounts.balance_refresh,'start',return_value={'id':'job','total':2}) as start:
+            response=self.client.post(path,json={'page':1,'page_size':1,'keyword':'a'})
+            self.assertEqual(response.status_code,202)
+            self.assertEqual(start.call_args.args[1],targets)
+            self.assertIn('no-store',response.headers['cache-control'])
+
+    def test_single_row_queries_upstream_and_reports_failure(self):
+        account={'email':'a@example.invalid'}
+        with patch('api.accounts.require_admin'),patch.object(accounts.account_service,'get_account',return_value=account),patch.object(accounts.openai_api_key_service,'refresh',side_effect=OpenAIAPIKeyError('unavailable')) as query,patch.object(accounts.openai_api_key_service,'summary_for_account',return_value={'balance':7,'last_checked_at':'previous'}):
+            response=self.client.post('/api/accounts/refresh-key',json={'access_token':'test'})
+            query.assert_called_once_with(account)
+            self.assertEqual(response.json()['openai_api_key']['balance'],7)
+            self.assertEqual(response.json()['refresh_error'],'unavailable')

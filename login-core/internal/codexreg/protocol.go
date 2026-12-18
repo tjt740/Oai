@@ -244,7 +244,7 @@ func (c *protocolClient) validateOTP(ctx context.Context, referer, code string) 
 	if r.Status != 200 {
 		ecode, msg, _ := parseAuthError(r.Body)
 		if ecode == "wrong_email_otp_code" {
-			return "", fmt.Errorf("wrong_email_otp_code: %s", msg)
+			return "", fmt.Errorf("%w: %s", ErrWrongEmailOTP, msg)
 		}
 		return "", mapAuthError(ecode, msg)
 	}

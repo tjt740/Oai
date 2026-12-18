@@ -29,12 +29,16 @@ func fetchCodeFromHotmail(email, clientID, refreshToken, proxy string) (func(con
 	if err != nil {
 		return nil, err
 	}
+	usedMessageIDs := make(map[string]struct{})
 	return func(ctx context.Context, after time.Time) (string, error) {
-		return waitForHotmailCode(ctx, client, acc, after, 3*time.Second)
+		return waitForHotmailCode(ctx, client, acc, after, 3*time.Second, usedMessageIDs)
 	}, nil
 }
 
-func waitForHotmailCode(ctx context.Context, client hotmailClient, acc mailfetch.Account, after time.Time, interval time.Duration) (string, error) {
+func waitForHotmailCode(ctx context.Context, client hotmailClient, acc mailfetch.Account, after time.Time, interval time.Duration, usedMessageIDs map[string]struct{}) (string, error) {
+	if usedMessageIDs == nil {
+		usedMessageIDs = make(map[string]struct{})
+	}
 	for {
 		messages, err := client.ListMessages(ctx, acc, 20)
 		if err != nil {
@@ -49,10 +53,11 @@ func waitForHotmailCode(ctx context.Context, client hotmailClient, acc mailfetch
 			}
 		} else {
 			for _, message := range messages {
-				if !isFreshOpenAIMessage(message, after) {
+				if _, used := usedMessageIDs[message.ID]; used || !isFreshOpenAIMessage(message, after) {
 					continue
 				}
 				if code := hotmailCodePattern.FindString(message.Subject); code != "" {
+					usedMessageIDs[message.ID] = struct{}{}
 					return code, nil
 				}
 				fullMessage, getErr := client.GetMessage(ctx, acc, message.ID)
@@ -63,9 +68,11 @@ func waitForHotmailCode(ctx context.Context, client hotmailClient, acc mailfetch
 					continue
 				}
 				if code := hotmailCodePattern.FindString(fullMessage.Subject); code != "" {
+					usedMessageIDs[message.ID] = struct{}{}
 					return code, nil
 				}
 				if code := hotmailCodePattern.FindString(fullMessage.Text); code != "" {
+					usedMessageIDs[message.ID] = struct{}{}
 					return code, nil
 				}
 			}

@@ -15,6 +15,7 @@ import (
 
 var (
 	ErrInvalidCredentials = errors.New("邮箱或密码错误")
+	ErrWrongEmailOTP      = errors.New("邮箱验证码错误")
 	ErrInvalidTOTP        = errors.New("身份验证器验证码错误")
 	ErrMissingTOTP        = errors.New("账号需要身份验证器验证码，但未提供 TOTP 密钥")
 	ErrDeviceLimit        = errors.New("此设备的付费账户数量已达上限")
@@ -146,7 +147,6 @@ func loginProtocol(ctx context.Context, in LoginInput) (*protoResult, error) {
 		return nil, fmt.Errorf("signin/openai 响应异常 (HTTP %d): %s", r.Status, truncateForLog(string(r.Body), 200))
 	}
 
-	otpSentAt := time.Now().Add(-5 * time.Second)
 	landing, _, err := c.followRedirects(ctx, signin.URL, "https://chatgpt.com/")
 	if err != nil {
 		return nil, fmt.Errorf("authorize 跳转失败: %w", err)
@@ -154,7 +154,6 @@ func loginProtocol(ctx context.Context, in LoginInput) (*protoResult, error) {
 	in.logf("🔗 登录状态页: %s", authStateName(landing))
 
 	tryPassword := strings.TrimSpace(in.Password) != ""
-	otpPrepared := false
 	current := landing
 	for step := 0; step < 12; step++ {
 		switch {
@@ -186,21 +185,11 @@ func loginProtocol(ctx context.Context, in LoginInput) (*protoResult, error) {
 			if in.FetchCode == nil {
 				return nil, fmt.Errorf("账号需要邮箱验证码，但未配置收码方式")
 			}
-			if !otpPrepared {
-				// 文档跳转只建立状态；主动调一次官方“重新发送”接口，确保收码按本轮时间过滤。
-				otpSentAt = time.Now()
-				if prepareErr := c.prepareLoginOTP(ctx, current); prepareErr != nil {
-					return nil, prepareErr
-				}
-				otpPrepared = true
-				in.logf("📨 已请求发送本轮邮箱验证码")
-			}
-			in.logf("📧 等待邮箱验证码")
-			code, fetchErr := in.FetchCode(ctx, otpSentAt)
-			if fetchErr != nil {
-				return nil, fmt.Errorf("获取邮箱验证码失败: %w", fetchErr)
-			}
-			current, err = c.validateOTP(ctx, current, strings.TrimSpace(code))
+			current, err = verifyEmailOTP(ctx, in.FetchCode, func(ctx context.Context) error {
+				return c.prepareLoginOTP(ctx, current)
+			}, func(ctx context.Context, code string) (string, error) {
+				return c.validateOTP(ctx, current, code)
+			}, in.logf)
 			if err != nil {
 				return nil, err
 			}
@@ -250,6 +239,39 @@ func loginProtocol(ctx context.Context, in LoginInput) (*protoResult, error) {
 		}
 	}
 	return nil, fmt.Errorf("登录状态跳转次数过多")
+}
+
+const emailOTPMaxAttempts = 3
+
+// verifyEmailOTP 每次校验失败都重新发送并重新读取邮件，绝不重复使用旧验证码。
+func verifyEmailOTP(
+	ctx context.Context,
+	fetchCode func(context.Context, time.Time) (string, error),
+	prepare func(context.Context) error,
+	validate func(context.Context, string) (string, error),
+	logf func(string, ...any),
+) (string, error) {
+	for attempt := 1; attempt <= emailOTPMaxAttempts; attempt++ {
+		otpSentAt := time.Now()
+		if err := prepare(ctx); err != nil {
+			return "", err
+		}
+		code, err := fetchCode(ctx, otpSentAt)
+		if err != nil {
+			return "", fmt.Errorf("获取邮箱验证码失败: %w", err)
+		}
+		next, err := validate(ctx, strings.TrimSpace(code))
+		if err == nil {
+			return next, nil
+		}
+		if !errors.Is(err, ErrWrongEmailOTP) || attempt == emailOTPMaxAttempts {
+			return "", err
+		}
+		if logf != nil {
+			logf("⚠️ 邮箱验证码未通过，重新发送并获取新验证码（第 %d/%d 次）", attempt+1, emailOTPMaxAttempts)
+		}
+	}
+	return "", ErrWrongEmailOTP
 }
 
 func (c *protocolClient) prepareLoginOTP(ctx context.Context, referer string) error {

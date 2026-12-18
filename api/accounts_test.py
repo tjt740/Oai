@@ -165,5 +165,101 @@ class HeadlessReauthorizeTest(unittest.TestCase):
         add_items.assert_not_called()
 
 
+class AccountImportTest(unittest.TestCase):
+    def setUp(self) -> None:
+        app = FastAPI()
+        app.include_router(accounts_api.create_router())
+        self.client = TestClient(app)
+
+    def test_failed_login_is_listed_without_remote_refresh_or_key_import(self) -> None:
+        payload = {
+            "email": "failed@example.test",
+            "access_token": "batch-login-failed:failed@example.test",
+            "login_failed": True,
+            "source_type": "batch-login-failed",
+            "status": "异常",
+            "last_refresh_error": "账号需要身份验证器验证码",
+        }
+        with patch.object(accounts_api, "require_admin"), patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[]
+        ), patch.object(
+            accounts_api.account_service, "add_account_items", return_value={"added": 1, "skipped": 0, "items": []}
+        ) as add_items, patch.object(
+            accounts_api.account_service, "refresh_accounts"
+        ) as refresh_accounts, patch.object(
+            accounts_api.openai_api_key_service, "import_credentials"
+        ) as import_credentials:
+            response = self.client.post("/api/accounts", json={
+                "tokens": [], "accounts": [payload], "refresh": True, "return_items": False,
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["added"], 1)
+        self.assertTrue(add_items.call_args.args[0][0]["login_failed"])
+        refresh_accounts.assert_not_called()
+        import_credentials.assert_not_called()
+
+    def test_failed_login_is_excluded_from_manual_refresh(self) -> None:
+        with patch.object(
+            accounts_api.account_service, "get_account", return_value={"login_failed": True}
+        ), patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[]
+        ), patch.object(
+            accounts_api.account_service, "fetch_remote_info"
+        ) as fetch_remote_info:
+            result = accounts_api.account_service.refresh_accounts([
+                "batch-login-failed:failed@example.test"
+            ])
+
+        self.assertEqual(result["refreshed"], 0)
+        self.assertEqual(result["errors"], [])
+        fetch_remote_info.assert_not_called()
+
+    def test_skip_duplicate_preserves_existing_account(self) -> None:
+        existing = {"email": "person@example.test", "access_token": "old-token", "type": "Plus"}
+        incoming = {"email": "person@example.test", "access_token": "new-token", "type": "Pro"}
+        with patch.object(accounts_api, "require_admin"), patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[existing]
+        ), patch.object(
+            accounts_api.account_service, "add_account_items"
+        ) as add_items, patch.object(
+            accounts_api.account_service, "refresh_accounts"
+        ) as refresh_accounts, patch.object(
+            accounts_api.openai_api_key_service, "import_credentials"
+        ) as import_credentials:
+            response = self.client.post("/api/accounts", json={
+                "tokens": [], "accounts": [incoming], "refresh": True, "return_items": False,
+                "duplicate_mode": "skip",
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["added"], 0)
+        self.assertEqual(response.json()["skipped"], 1)
+        add_items.assert_not_called()
+        refresh_accounts.assert_not_called()
+        import_credentials.assert_not_called()
+
+    def test_overwrite_duplicate_replaces_old_token(self) -> None:
+        existing = {"email": "person@example.test", "access_token": "old-token", "type": "Plus"}
+        incoming = {"email": "person@example.test", "access_token": "new-token", "type": "Pro"}
+        with patch.object(accounts_api, "require_admin"), patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[existing]
+        ), patch.object(
+            accounts_api.account_service, "add_account_items", return_value={"added": 1, "skipped": 0, "items": []}
+        ) as add_items, patch.object(
+            accounts_api.account_service, "delete_accounts", return_value={"removed": 1}
+        ) as delete_accounts, patch.object(
+            accounts_api.openai_api_key_service, "import_credentials"
+        ):
+            response = self.client.post("/api/accounts", json={
+                "tokens": [], "accounts": [incoming], "refresh": False, "return_items": False,
+                "duplicate_mode": "overwrite",
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(add_items.call_args.args[0][0]["access_token"], "new-token")
+        delete_accounts.assert_called_once_with(["old-token"], return_items=False, archive=False)
+
+
 if __name__ == "__main__":
     unittest.main()

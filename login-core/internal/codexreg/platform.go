@@ -104,8 +104,6 @@ func (c *protocolClient) authorizePlatform(ctx context.Context) (*PlatformTokens
 	if err != nil {
 		return nil, fmt.Errorf("Platform 授权跳转失败: %w", err)
 	}
-	otpPrepared := false
-	otpSentAt := time.Now().Add(-5 * time.Second)
 	for step := 0; step < 8; step++ {
 		var next string
 		switch {
@@ -156,18 +154,11 @@ func (c *protocolClient) authorizePlatform(ctx context.Context) (*PlatformTokens
 			if c.in.FetchCode == nil {
 				return nil, fmt.Errorf("Platform 授权要求邮箱验证码，但未配置收码方式")
 			}
-			if !otpPrepared {
-				otpSentAt = time.Now()
-				if prepareErr := c.prepareLoginOTP(ctx, callback); prepareErr != nil {
-					return nil, prepareErr
-				}
-				otpPrepared = true
-			}
-			code, fetchErr := c.in.FetchCode(ctx, otpSentAt)
-			if fetchErr != nil {
-				return nil, fmt.Errorf("Platform 获取邮箱验证码失败: %w", fetchErr)
-			}
-			next, err = c.validateOTP(ctx, callback, strings.TrimSpace(code))
+			next, err = verifyEmailOTP(ctx, c.in.FetchCode, func(ctx context.Context) error {
+				return c.prepareLoginOTP(ctx, callback)
+			}, func(ctx context.Context, code string) (string, error) {
+				return c.validateOTP(ctx, callback, code)
+			}, c.in.logf)
 			if err != nil {
 				return nil, fmt.Errorf("Platform 邮箱验证码校验失败: %w", err)
 			}

@@ -1,13 +1,12 @@
-import { computed, ref, shallowRef, toRef } from 'vue'
-import { accountsApi } from '@/api/accounts'
-import type {
-  Account,
-} from '@/api/accounts'
+import { computed, ref, shallowRef, toRef, watch } from 'vue'
+import { accountsApi, type Account } from '@/api/accounts'
+import { preferenceKeys, setJsonPreference } from '@/lib/preferences'
 import { usePageRuntime } from '@/composables/usePageRuntime'
 import { usePagedQuery } from '@/composables/usePageQuery'
 import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/lib/errorMessage'
 import { provideAccountSummary } from './accountSummary'
+import { savedAccountSort } from './accountSort'
 import { useAccountBulkActionsRuntime } from './accountBulkActionsRuntime'
 import { useAccountBulkProgressRuntime } from './accountBulkProgressRuntime'
 import { useAccountCrudRuntime } from './accountCrudRuntime'
@@ -38,9 +37,13 @@ export function useAccountsPage() {
   const keyword = ref('')
   const statusFilter = ref<AccountListStatusFilter>('all')
   const groupFilter = ref('all')
+  const sort = shallowRef(savedAccountSort())
+  watch(sort, value => setJsonPreference(preferenceKeys.accountsSort, value))
   const pageSize = ref(DEFAULT_PAGE_SIZE)
   const accounts = ref<Account[]>([])
-  provideAccountSummary(accounts)
+  provideAccountSummary(accounts, async () => {
+    if (sort.value) await loadData()
+  })
   const accountAllTotal = ref(0)
   const viewMode = ref<AccountsViewMode>('list')
   const bulkProgress = useAccountBulkProgressRuntime()
@@ -50,6 +53,7 @@ export function useAccountsPage() {
     keyword: keyword.value.trim(),
     status: statusFilter.value,
     group_id: groupFilter.value,
+    ...sort.value,
   }))
   const displayedFilters = shallowRef<typeof filters.value>()
   const accountListQuery = usePagedQuery({
@@ -295,6 +299,7 @@ export function useAccountsPage() {
     keyword,
     statusFilter,
     groupFilter,
+    sort,
     pageSizeDefault: DEFAULT_PAGE_SIZE,
     maxPageSize: MAX_PAGE_SIZE,
     reloadTimerKey: LIST_RELOAD_TIMER_KEY,
@@ -324,6 +329,7 @@ export function useAccountsPage() {
     keyword,
     statusFilter,
     groupFilter,
+    sort,
     statusFilterOptions,
     groupFilterOptions,
     editingId,

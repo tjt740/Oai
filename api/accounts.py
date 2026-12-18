@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 
 from api.batch_login import BatchLoginAccount, BatchLoginRequest, _run_batch_login
 from api.support import require_admin
-from services.account_directory import matches_directory, network_record, search_terms
+from services.account_directory import AccountSortField, directory_sort_value, matches_directory, network_record, search_terms
 from services.account_service import account_service
+from services.balance_refresh import balance_refresh
 from services.account_status import (
     account_status_category,
     account_status_label,
@@ -33,6 +34,7 @@ class AccountCreateRequest(BaseModel):
     accounts: list[dict[str, Any]] = Field(default_factory=list)
     refresh: bool = True
     return_items: bool = True
+    duplicate_mode: Literal["skip", "overwrite"] = "overwrite"
 
 
 class AccountDeleteRequest(BaseModel):
@@ -215,7 +217,7 @@ def _upsert_account_group(body: AccountGroupRequest) -> dict[str, Any]:
     return {"group": item, **_account_group_payload(updated.get("account_groups", []))}
 
 
-def _account_for_api(account: dict[str, Any]) -> dict[str, Any]:
+def _account_for_api(account: dict[str, Any], *, summary: dict[str, Any] | None = None) -> dict[str, Any]:
     # Old records remain intact on disk. Omit retired metadata from the UI.
     item = {
         key: value for key, value in account.items()
@@ -237,7 +239,7 @@ def _account_for_api(account: dict[str, Any]) -> dict[str, Any]:
     return {
         **item,
         **network_record(item),
-        "openai_api_key": openai_api_key_service.summary_for_account(item),
+        "openai_api_key": summary if summary is not None else openai_api_key_service.summary_for_account(item),
         **account_status_payload(item),
     }
 
@@ -306,16 +308,31 @@ def _accounts_page(
         keyword: str,
         status: str,
         group_id: str,
+        sort_by: AccountSortField | None = None,
+        sort_order: Literal["asc", "desc"] = "desc",
 ) -> dict[str, Any]:
     items = account_service.list_accounts()
-    labels = openai_api_key_service.directory_labels(include_keys=True) if keyword.strip() else {}
-    filtered = list(_directory_matches(items, keyword, status, group_id, labels))
+    summaries = openai_api_key_service.directory_summaries()
+    empty_summary = openai_api_key_service.summary({})
+    filtered = list(_directory_matches(items, keyword, status, group_id, summaries))
+
+    def summary_for(item: dict) -> dict:
+        return summaries.get(account_identity(item), empty_summary)
+
+    if sort_by is not None:
+        def sort_key(item: dict) -> tuple[bool, float]:
+            value = directory_sort_value(item, summary_for(item), sort_by)
+            if value is None:
+                return True, 0
+            return False, -value if sort_order == "desc" else value
+
+        filtered.sort(key=sort_key)
     safe_page = max(1, page)
     safe_page_size = max(1, min(page_size, 500))
     start = (safe_page - 1) * safe_page_size
     end = start + safe_page_size
     return {
-        "items": [_account_for_api(item) for item in filtered[start:end]],
+        "items": [_account_for_api(item, summary=summary_for(item)) for item in filtered[start:end]],
         "total": len(filtered),
         "all_total": len(items),
         "page": safe_page,
@@ -411,6 +428,8 @@ def create_router() -> APIRouter:
             keyword: str = "",
             status: str = "all",
             group_id: str = "all",
+            sort_by: AccountSortField | None = None,
+            sort_order: Literal["asc", "desc"] = "desc",
             authorization: str | None = Header(default=None),
     ):
         require_admin(authorization)
@@ -420,6 +439,8 @@ def create_router() -> APIRouter:
             keyword=keyword,
             status=status,
             group_id=group_id,
+            sort_by=sort_by,
+            sort_order=sort_order,
         )
 
     @router.get("/api/accounts/key-labels")
@@ -472,6 +493,21 @@ def create_router() -> APIRouter:
             "openai_api_key": {key: summary[key] for key in public_fields if key in summary},
             **network_record(account),
         }
+
+    @router.post("/api/accounts/balances/refresh", status_code=202)
+    async def refresh_all_balances(authorization: str | None = Header(default=None)):
+        owner = str(require_admin(authorization).get("id") or "admin")
+        task = balance_refresh.start(
+            owner, account_service.list_accounts(), openai_api_key_service.refresh,
+            openai_api_key_service.summary_for_account,
+            lambda account: account_service.get_account(_account_payload_token(account)),
+        )
+        return JSONResponse(task, status_code=202, headers={"Cache-Control": "no-store"})
+
+    @router.get("/api/accounts/balances/progress")
+    async def balance_progress(authorization: str | None = Header(default=None)):
+        owner = str(require_admin(authorization).get("id") or "admin")
+        return JSONResponse({"task": balance_refresh.latest(owner)}, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/accounts/refresh-key")
     async def refresh_key(body: AccountSummaryRequest, authorization: str | None = Header(default=None)):
@@ -536,20 +572,37 @@ def create_router() -> APIRouter:
     @router.post("/api/accounts")
     async def create_accounts(body: AccountCreateRequest, authorization: str | None = Header(default=None)):
         creator = str(require_admin(authorization)["name"])
+        existing_accounts = account_service.list_accounts()
+        existing_tokens = {_account_payload_token(item) for item in existing_accounts}
+        existing_emails = {_clean_text(item.get("email")).lower() for item in existing_accounts if _clean_text(item.get("email"))}
+        duplicate_skipped = 0
         account_payloads = []
         credential_payloads = []
         for item in body.accounts:
             if not isinstance(item, dict):
                 continue
-            credential_payloads.append(dict(item))
+            email = _clean_text(item.get("email")).lower()
+            token = _account_payload_token(item)
+            if body.duplicate_mode == "skip" and ((token and token in existing_tokens) or (email and email in existing_emails)):
+                duplicate_skipped += 1
+                continue
             cleaned = dict(item)
             cleaned["created_by_admin"] = creator
             cleaned.update(_checked_network(item))
             for key in ("platform_access_token", "platform_refresh_token", "platform_id_token", "platform_error"):
                 cleaned.pop(key, None)
             account_payloads.append(cleaned)
+            if not cleaned.get("login_failed"):
+                credential_payloads.append(dict(item))
+
+        source_tokens = []
+        for token in _unique_tokens(body.tokens):
+            if body.duplicate_mode == "skip" and account_service.get_account(token):
+                duplicate_skipped += 1
+                continue
+            source_tokens.append(token)
+
         replaced_tokens: list[str] = []
-        existing_accounts = account_service.list_accounts()
         for payload in account_payloads:
             email = _clean_text(payload.get("email")).lower()
             new_token = _account_payload_token(payload)
@@ -568,26 +621,37 @@ def create_router() -> APIRouter:
                         payload[field] = existing[field]
         replaced_tokens = _unique_tokens(replaced_tokens)
         payload_tokens = [_account_payload_token(item) for item in account_payloads]
-        tokens = _unique_tokens([*body.tokens, *payload_tokens])
+        tokens = _unique_tokens([*source_tokens, *payload_tokens])
         if not tokens:
+            if duplicate_skipped:
+                return {
+                    "added": 0,
+                    "skipped": duplicate_skipped,
+                    "refreshed": 0,
+                    "errors": [],
+                    "items": _accounts_for_api(existing_accounts) if body.return_items else [],
+                }
             raise HTTPException(status_code=400, detail={"error": "tokens is required"})
         if account_payloads:
             result = account_service.add_account_items(account_payloads, return_items=body.return_items)
             payload_token_set = set(_unique_tokens(payload_tokens))
-            extra_tokens = [token for token in tokens if token not in payload_token_set]
+            extra_tokens = [token for token in source_tokens if token not in payload_token_set]
             if extra_tokens:
                 extra_result = account_service.add_accounts(extra_tokens, return_items=body.return_items, created_by_admin=creator)
                 result["added"] = int(result.get("added") or 0) + int(extra_result.get("added") or 0)
                 result["skipped"] = int(result.get("skipped") or 0) + int(extra_result.get("skipped") or 0)
         else:
             result = account_service.add_accounts(tokens, return_items=body.return_items, created_by_admin=creator)
+        result["skipped"] = int(result.get("skipped") or 0) + duplicate_skipped
         for credential_payload in credential_payloads:
             openai_api_key_service.import_credentials(credential_payload)
         if replaced_tokens:
             # Re-authentication replaces the ChatGPT token, not the logical
             # account. Keep the independent Platform/API-key archive intact.
             account_service.delete_accounts(replaced_tokens, return_items=False, archive=False)
-        if not body.refresh:
+        failed_tokens = {_account_payload_token(item) for item in account_payloads if item.get("login_failed")}
+        refresh_tokens = [token for token in tokens if token not in failed_tokens]
+        if not body.refresh or not refresh_tokens:
             return {
                 **result,
                 "refreshed": 0,
@@ -595,7 +659,7 @@ def create_router() -> APIRouter:
                 "items": _accounts_for_api(result.get("items", [])) if body.return_items else [],
             }
         refresh_result = account_service.refresh_accounts(
-            tokens,
+            refresh_tokens,
             remove_invalid=False,
         )
         return {

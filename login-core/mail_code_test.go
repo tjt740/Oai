@@ -42,7 +42,7 @@ func TestWaitForHotmailCodeSkipsOldAndUnrelatedMail(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	code, err := waitForHotmailCode(ctx, client, mailfetch.Account{}, now.Add(-time.Minute), time.Millisecond)
+	code, err := waitForHotmailCode(ctx, client, mailfetch.Account{}, now.Add(-time.Minute), time.Millisecond, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestWaitForHotmailCodePrefersSubject(t *testing.T) {
 	client := &fakeHotmailClient{messages: []mailfetch.Message{{
 		ID: "fresh", From: "noreply@openai.com", Subject: "ChatGPT code: 123456", ReceivedAt: now,
 	}}}
-	code, err := waitForHotmailCode(context.Background(), client, mailfetch.Account{}, now.Add(-time.Minute), time.Millisecond)
+	code, err := waitForHotmailCode(context.Background(), client, mailfetch.Account{}, now.Add(-time.Minute), time.Millisecond, nil)
 	if err != nil || code != "123456" {
 		t.Fatalf("code = %q, err = %v", code, err)
 	}
@@ -72,12 +72,32 @@ func TestWaitForHotmailCodeStopsOnPermanentAuthFailure(t *testing.T) {
 	client := &fakeHotmailClient{listErr: mailfetch.ErrAuthFailed}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_, err := waitForHotmailCode(ctx, client, mailfetch.Account{}, time.Now(), time.Millisecond)
+	_, err := waitForHotmailCode(ctx, client, mailfetch.Account{}, time.Now(), time.Millisecond, nil)
 	if err == nil || !strings.Contains(err.Error(), "Hotmail 邮箱鉴权失败") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if client.listCalls != 1 {
 		t.Fatalf("ListMessages calls = %d, want 1", client.listCalls)
+	}
+}
+
+func TestWaitForHotmailCodeExcludesConsumedMessages(t *testing.T) {
+	now := time.Now()
+	client := &fakeHotmailClient{messages: []mailfetch.Message{
+		{ID: "chatgpt", From: "noreply@openai.com", Subject: "ChatGPT code 111111", ReceivedAt: now},
+		{ID: "platform", From: "noreply@openai.com", Subject: "ChatGPT code 222222", ReceivedAt: now},
+	}}
+	used := make(map[string]struct{})
+	code, err := waitForHotmailCode(context.Background(), client, mailfetch.Account{}, now.Add(-time.Second), time.Millisecond, used)
+	if err != nil || code != "111111" {
+		t.Fatalf("first code = %q, err = %v", code, err)
+	}
+	code, err = waitForHotmailCode(context.Background(), client, mailfetch.Account{}, now.Add(-time.Second), time.Millisecond, used)
+	if err != nil || code != "222222" {
+		t.Fatalf("second code = %q, err = %v; consumed mail must not be reused", code, err)
+	}
+	if len(used) != 2 {
+		t.Fatalf("consumed messages = %d, want 2", len(used))
 	}
 }
 

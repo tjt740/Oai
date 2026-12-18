@@ -48,7 +48,7 @@
 
       <div class="ac-key-block">
         <div class="flex items-center justify-between gap-2">
-          <strong>API 余额</strong>
+          <strong class="flex items-center gap-1">API 余额 <BalanceRefreshButton :item="item" /></strong>
           <span class="ac-amount" :class="{ 'ac-balance': item.openai_api_key?.balance != null }">{{ openAIAPIKeyBalanceText(item) }}</span>
         </div>
         <dl class="ac-fields">
@@ -95,6 +95,7 @@ import { parseProxyReference } from '@/api/proxy'
 import AccountActionButtons from '@/components/ai/AccountActionButtons.vue'
 import AccountAvatar from './AccountAvatar.vue'
 import AccountKeyTools from './AccountKeyTools.vue'
+import BalanceRefreshButton from './BalanceRefreshButton.vue'
 import AccountCopyCell from './AccountCopyCell.vue'
 import IpCountry from './IpCountry.vue'
 import AccountIcon from './AccountIcon.vue'
