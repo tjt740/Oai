@@ -38,8 +38,26 @@ export interface LoginTask {
   finished_at: number | null
   items: { index: number; email: string; state: 'pending' | 'running' | 'success' | 'failed'; result: LoginResult | null }[]
 }
+const bannerStorageKey = 'batch-login.banner'
+type BannerMode = 'expanded' | 'collapsed' | 'hidden'
 export const useBatchLoginStore = defineStore('batch-login', () => {
   const task = ref<LoginTask | null>(null)
+  const bannerMode = ref<BannerMode>('expanded')
+  function restoreBanner(taskId?: string) {
+    bannerMode.value = 'expanded'
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(bannerStorageKey) || 'null')
+      if (taskId && saved?.id === taskId && ['expanded', 'collapsed', 'hidden'].includes(saved.mode)) {
+        bannerMode.value = saved.mode
+      }
+    } catch { /* Display preferences are optional when browser storage is unavailable. */ }
+  }
+  function setBannerMode(mode: BannerMode) {
+    bannerMode.value = mode
+    try {
+      if (task.value) sessionStorage.setItem(bannerStorageKey, JSON.stringify({ id: task.value.id, mode }))
+    } catch { /* Keep the current page usable without browser storage. */ }
+  }
   const submitting = ref(false)
   const importBusy = ref(false)
   const syncError = ref('')
@@ -55,12 +73,14 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
     generation++
     clearTimeout(timer)
     task.value = null
+    bannerMode.value = 'expanded'
     syncError.value = ''
     submitting.value = false
     importBusy.value = false
     ownerToken = ''
   }
   function apply(next: LoginTask | null) {
+    if(next?.id !== task.value?.id) restoreBanner(next?.id)
     if (next?.id === task.value?.id) {
       for (const item of next?.items || []) {
         if (item.result && task.value?.items[item.index]?.result?.imported) item.result.imported = true
@@ -130,5 +150,5 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && task.value?.status === 'running') void sync()
   })
-  return { task, busy, importBusy, results, syncError, now, start, sync, reset }
+  return { bannerMode, setBannerMode, task, busy, importBusy, results, syncError, now, start, sync, reset }
 })

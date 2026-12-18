@@ -1,6 +1,7 @@
 <template>
   <div class="relative">
     <section class="ac-surface ac-workspace" aria-label="账号管理">
+      <LoginProgress inline-details @view="viewLoginProgress" />
       <div class="ac-top">
         <nav class="ac-tabs" aria-label="筛选账号状态">
           <button v-for="option in statusFilterOptions" :key="option.value"
@@ -49,7 +50,6 @@
         </button>
       </div>
 
-      <LoginProgress @view="viewLoginProgress" />
 
       <div v-if="listError" class="ac-empty" role="alert">
         <strong>账号加载失败</strong>
@@ -860,6 +860,13 @@ function closeBatchLoginDrawer() {
     void router.replace({ query })
   }
 }
+
+watch(
+  () => [showBatchLoginDrawer.value, batchLoginBusy.value, batchLoginStore.task?.id] as const,
+  ([open, , id], [wasOpen, wasBusy, previousId]) => {
+    if (open && wasOpen && wasBusy && !previousId && id) closeBatchLoginDrawer()
+  },
+)
 
 function handleBatchLoginImported() {
   void loadData({ silentErrorToast: true })
