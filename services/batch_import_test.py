@@ -33,6 +33,7 @@ class BatchImportTests(unittest.TestCase):
             self.stack.enter_context(patch.object(module, 'require_admin', return_value={'id':'admin-test','name':'Tester'}))
         self.metadata = self.stack.enter_context(patch.object(self.service, 'fetch_remote_info', return_value=None))
         self.credentials = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'import_credentials'))
+        self.billing = self.stack.enter_context(patch.object(batch_import.recharge_automation, 'query_and_save', return_value={}))
         app = FastAPI()
         app.include_router(batch_login.create_router())
         app.include_router(accounts.create_router())
@@ -78,6 +79,8 @@ class BatchImportTests(unittest.TestCase):
             self.assertEqual(reopened.fetch_remote_info(failed['access_token'])['profile_id'],failed['profile_id'])
         self.assertEqual(reopened.preview_auto_remove_accounts(remove_invalid=True, remove_rate_limited=False)['invalid'],0)
         self.assertEqual(self.credentials.call_count,1)
+        self.assertEqual(self.billing.call_count,1)
+        self.billing.assert_called_once_with('fixture-token')
 
     def test_failed_retry_keeps_good_account_and_success_promotes_same_identity(self):
         failed={'email':'UPPER@example.test','ok':False,'error':'fixture','attempted_at':1}
@@ -133,3 +136,13 @@ class BatchImportTests(unittest.TestCase):
             batch_import.persist_login_result(result,'Tester')
         self.assertTrue(result['imported'])
         self.assertEqual(self.service.get_account('limited-fixture')['status'],'限流')
+
+    def test_billing_failure_does_not_undo_successful_import(self):
+        self.billing.side_effect = RuntimeError('billing unavailable')
+        result = {'email': 'billing@example.test', 'ok': True, 'access_token': 'billing-token'}
+        batch_import.persist_login_result(result, 'Tester')
+        self.assertTrue(result['imported'])
+        self.assertIn('billing unavailable', result['recharge_error'])
+        saved = self.service.get_account('billing-token')
+        self.assertIsNotNone(saved)
+        self.assertNotIn('recharge_info', saved)

@@ -27,6 +27,7 @@ from services.openai_api_key_service import (
     openai_api_key_service,
 )
 from services.openai_billing_service import OpenAIBillingError, openai_billing_service
+from services import recharge_automation
 
 
 class AccountCreateRequest(BaseModel):
@@ -652,22 +653,26 @@ def create_router() -> APIRouter:
         failed_tokens = {_account_payload_token(item) for item in account_payloads if item.get("login_failed")}
         refresh_tokens = [token for token in tokens if token not in failed_tokens]
         if not body.refresh or not refresh_tokens:
-            return {
+            response = {
                 **result,
                 "refreshed": 0,
                 "errors": [],
                 "items": _accounts_for_api(result.get("items", [])) if body.return_items else [],
             }
-        refresh_result = account_service.refresh_accounts(
-            refresh_tokens,
-            remove_invalid=False,
-        )
-        return {
-            **result,
-            "refreshed": refresh_result.get("refreshed", 0),
-            "errors": refresh_result.get("errors", []),
-            "items": _accounts_for_api(refresh_result.get("items", result.get("items", []))) if body.return_items else [],
-        }
+        else:
+            refresh_result = account_service.refresh_accounts(
+                refresh_tokens,
+                remove_invalid=False,
+            )
+            response = {
+                **result,
+                "refreshed": refresh_result.get("refreshed", 0),
+                "errors": refresh_result.get("errors", []),
+                "items": _accounts_for_api(refresh_result.get("items", result.get("items", []))) if body.return_items else [],
+            }
+        for token in refresh_tokens:
+            recharge_automation.schedule(token)
+        return response
 
     @router.delete("/api/accounts")
     async def delete_accounts(body: AccountDeleteRequest, authorization: str | None = Header(default=None)):
@@ -743,19 +748,10 @@ def create_router() -> APIRouter:
         account = account_service.get_account(token) if token else None
         if account is None:
             raise HTTPException(status_code=404, detail={"error": "account not found"})
-        active_token = await run_in_threadpool(account_service.refresh_access_token, token)
-        account = account_service.get_account(active_token or token) or account
         try:
-            result = await run_in_threadpool(openai_billing_service.query, account)
+            return await run_in_threadpool(recharge_automation.query_and_save, token)
         except OpenAIBillingError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        await run_in_threadpool(
-            account_service.update_account,
-            _account_payload_token(account),
-            {"recharge_info": result},
-            True,
-        )
-        return result
 
     @router.post("/api/accounts/openai-api-key/extract")
     async def extract_openai_api_key(
