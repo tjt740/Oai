@@ -9,10 +9,7 @@
             @click="statusFilter = option.value">
             <i v-if="option.value !== 'all'" class="ac-dot" />
             {{ option.value === 'all' ? '全部' : option.label }}
-            <span v-if="statusFilter === option.value" class="ac-total">
-              {{ loading || listError ? '…' : accountListTotal }}
-              <span v-if="batchEmails.length && !loading && !listError" title="本批尚未确认保存的记录">+ {{ batchEmails.length }} 只读</span>
-            </span>
+            <span v-if="statusFilter === option.value" class="ac-total">{{ loading || listError ? '…' : accountListTotal }}</span>
           </button>
         </nav>
         <div class="ac-actions">
@@ -58,15 +55,14 @@
         <strong>账号加载失败</strong>
         <button class="ac-clear" @click="loadData()">重试</button>
       </div>
-      <PageLoadingState v-else-if="loading && !pagedAccounts.length && !batchEmails.length" title="正在加载账号" />
-      <div v-else-if="!pagedAccounts.length && !batchEmails.length" class="ac-empty">
+      <PageLoadingState v-else-if="loading && !pagedAccounts.length" title="正在加载账号" />
+      <div v-else-if="!pagedAccounts.length" class="ac-empty">
         <AccountIcon name="search" :size="26" />
         <strong>{{ hasFilters ? '没有匹配的账号' : '暂无账号' }}</strong>
         <button v-if="hasFilters" class="ac-clear" @click="clearFilters">清空筛选</button>
         <span v-else>通过「添加账号」手动添加或导入账号。</span>
       </div>
       <AccountResults v-else :items="pagedAccounts" :mode="viewMode"
-        :batch-emails="batchEmails"
         :aria-busy="loading" :inert="loading || undefined" :all-selected="allVisibleSelected" :is-selected="isSelected"
         :api-key-busy-id="apiKeyBusyId" :api-key-auto-busy-id="apiKeyAutoBusyId" :recharge-busy-id="rechargeBusyId"
         :group-label="accountGroupLabel" @toggle="toggleSelect" @toggle-all="toggleSelectAllVisible"
@@ -76,7 +72,7 @@
 
       <ListPagination v-if="!listError" v-model:page="currentPage" v-model:page-size="pageSize" class="ac-pagination"
         :total-count="accountListTotal" :page-size-options="pageSizeOptions" :custom-page-size-max="maxPageSize"
-        :unit="batchEmails.length ? '个已保存账号' : '个账号'" :disabled="loading" />
+        unit="个账号" :disabled="loading" />
     </section>
 
     <ModalShell :open="showLoginDetails" max-width="68rem" placement="end" :z-index="125"
@@ -718,7 +714,7 @@ import AccountManageMenu from './accounts/AccountManageMenu.vue'
 import BatchLogin from './BatchLogin.vue'
 import LoginProgress from './accounts/LoginProgress.vue'
 import LoginAccountDetails from './accounts/LoginAccountDetails.vue'
-import { directoryEmails, type Filter as BatchDetailFilter } from './accounts/batchDetails'
+import type { Filter as BatchDetailFilter } from './accounts/batchDetails'
 import { useBatchLoginStore } from '@/stores/batchLogin'
 import { storeToRefs } from 'pinia'
 import './accounts/accounts.css'
@@ -866,13 +862,6 @@ const route = useRoute()
 const showBatchLoginDrawer = ref(false)
 const batchLoginStore = useBatchLoginStore()
 const { busy: batchLoginBusy, task: activeLoginTask } = storeToRefs(batchLoginStore)
-// Only the account table receives the display rows. Selection and actions use saved accounts.
-const batchEmails = computed(() => {
-  const task = activeLoginTask.value
-  if (task?.status !== 'completed' || viewMode.value !== 'list' || currentPage.value !== 1
-    || statusFilter.value !== 'all' || groupFilter.value !== 'all') return []
-  return directoryEmails(task.items, pagedAccounts.value, keyword.value)
-})
 const showLoginDetails = ref(false)
 const loginDetailFilter = ref<BatchDetailFilter>('all')
 const batchLoginMounted = ref(false)
@@ -900,9 +889,6 @@ watch(
   [showBatchLoginDrawer, batchLoginBusy, () => activeLoginTask.value?.id],
   ([open, , id], [wasOpen, wasBusy, previousId]) => {
     if (wasBusy && !previousId && id) {
-      clearFilters()
-      currentPage.value = 1
-      setViewMode('list')
       if (open && wasOpen) closeBatchLoginDrawer()
     }
   },

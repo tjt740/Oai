@@ -35,22 +35,3 @@ export function importLabel(item: LoginTask['items'][number]) {
   if (item.result?.imported) return '已提交'
   return item.state === 'running' || item.state === 'pending' ? '等待结果' : '未确认导入'
 }
-
-export function directoryEmails(
-  items: readonly { email: string }[],
-  saved: readonly { email?: string | null }[],
-  keyword: string,
-) {
-  const seen = new Set(saved.map(row => row.email?.trim().toLowerCase()))
-  const terms = keyword.toLowerCase().trim().split(/\s+/)
-  const emails: string[] = []
-  for (const item of items) {
-    const email = item.email?.trim()
-    if (!email || !/^[^@\s]+@[^@\s]+$/.test(email) || email.includes('----')) continue
-    const key = email.toLowerCase()
-    if (seen.has(key) || !terms.every(term => key.includes(term))) continue
-    seen.add(key)
-    emails.push(email)
-  }
-  return emails
-}

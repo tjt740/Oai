@@ -22,15 +22,6 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="email in batchEmails" :key="'batch:' + email" class="ac-batch-row">
-            <td class="ac-check-cell" />
-            <td v-for="column in columns" :key="column.key" :data-column-key="column.key">
-              <span v-if="column.key === 'email'" class="ac-batch-email">{{ email.slice(0, email.indexOf('@')) }}<wbr>{{ email.slice(email.indexOf('@')) }}</span>
-              <span v-else-if="column.key === 'status'" class="ac-status" data-tone="disabled" title="本批记录，尚未确认保存">未确认</span>
-              <span v-else class="ac-batch-empty" aria-hidden="true">—</span>
-            </td>
-            <td class="ac-action-cell"><span title="本批只读记录，详情见进度抽屉">只读</span></td>
-          </tr>
           <AccountTableRow v-for="item in items" :key="item.id" :item="item"
             :group="groupLabel(item.group_id)" :columns="columns"
             :selected="isSelected(item.id)" :recharge-busy="rechargeBusyId === item.id"
@@ -130,7 +121,6 @@ import { accountPrimaryText, accountTypeText, openAIAPIKeyBalanceText, openAIAPI
 
 const props = defineProps<{
   items: Account[]
-  batchEmails: string[]
   mode: AccountsViewMode
   groupLabel: (id?: string) => string
   allSelected: boolean
@@ -211,9 +201,6 @@ function step(offset: number) {
   list.value?.querySelectorAll('button')[index]?.scrollIntoView({ block: 'nearest' })
 }
 
-watch(() => props.batchEmails.length > 0, visible => {
-  if (visible && tableWrap.value) tableWrap.value.scrollTop = 0
-})
 watch(() => props.items, (items, previous) => {
   if (tableWrap.value && items[0]?.id !== previous[0]?.id) tableWrap.value.scrollTop = 0
   collapsed.value.clear()
@@ -275,10 +262,3 @@ onBeforeUnmount(() => {
 })
 onDeactivated(() => { opened.value = false })
 </script>
-
-<style scoped>
-.ac-batch-row td { height: 44px; padding-block: 5px; }
-.ac-batch-email { overflow-wrap: anywhere; line-height: 1.3; display: block; }
-.ac-batch-empty { color: var(--hint); opacity: .45; }
-.ac-batch-row .ac-action-cell { color: var(--hint); font-size: 12px; padding-left: 10px; }
-</style>

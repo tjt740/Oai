@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { nextTick, reactive } from 'vue'
-import { directoryEmails, importLabel, useBatchDetails } from '../src/views/accounts/batchDetails.ts'
+import { importLabel, useBatchDetails } from '../src/views/accounts/batchDetails.ts'
 
 function batch(count, id = 'first') {
   const items = Array.from({ length: count }, (_, index) => ({
@@ -53,24 +53,12 @@ test('a row leaving a live filter stays open until the user closes it or navigat
   assert.equal(view.selected.value, null)
 })
 
-test('both outcomes appear as addresses only until a saved row replaces them', () => {
+test('submission labels do not claim that storage is confirmed', () => {
   const { items } = batch(9)
   items.forEach((item, i) => {
     item.state = i === 0 || i === 3 ? 'success' : 'failed'
     item.result = { imported: i < 2, extra: 'ignored' }
   })
-  assert.deepEqual(directoryEmails(items, [], ''), items.map(item => item.email))
   assert.equal(importLabel(items[1]), '已提交')
   assert.equal(importLabel(items[3]), '未确认导入')
-  assert.deepEqual(directoryEmails(items, items.slice(0, 2), ''), items.slice(2).map(item => item.email))
-  assert.deepEqual(directoryEmails(items, items, ''), [])
-})
-
-test('directory rows respect email search and ignore case, whitespace and duplicate addresses', () => {
-  const rows = [{ email: ' A@example.test ' }, { email: 'a@example.test' }, { email: 'b@example.test' }]
-  assert.deepEqual(directoryEmails(rows, [], ''), ['A@example.test', 'b@example.test'])
-  assert.deepEqual(directoryEmails(rows, [{ email: 'A@EXAMPLE.TEST' }], ''), ['b@example.test'])
-  assert.deepEqual(directoryEmails(rows, [], 'B@ TEST'), ['b@example.test'])
-  assert.deepEqual(directoryEmails(rows, [], 'unmatched'), [])
-  assert.deepEqual(directoryEmails([{ email: 'invalid' }, { email: 'a@example.test----extra' }], [], ''), [])
 })
