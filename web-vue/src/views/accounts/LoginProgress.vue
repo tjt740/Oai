@@ -59,13 +59,13 @@ import AccountIcon from './AccountIcon.vue'
 import LoginAccountDetails from './LoginAccountDetails.vue'
 
 const props = defineProps<{ detail?: boolean; inlineDetails?: boolean }>()
-const emit = defineEmits<{ view: [filter: string] }>()
+const emit = defineEmits<{ view: [filter: 'all' | 'pending' | 'running' | 'success' | 'failed'] }>()
 const filter = ref<'all' | 'success' | 'failed' | 'running' | 'pending'>('all')
 function showAccounts(next: typeof filter.value) {
   if (props.inlineDetails) {
     filter.value = filter.value === next ? 'all' : next
     store.setBannerMode('expanded')
-  } else emit('view', next === 'running' ? 'pending' : next)
+  } else emit('view', next)
 }
 const store = useBatchLoginStore()
 const { task, bannerMode, busy, now, syncError } = storeToRefs(store)

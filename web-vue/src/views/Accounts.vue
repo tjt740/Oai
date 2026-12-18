@@ -1,7 +1,7 @@
 <template>
   <div class="relative">
     <section class="ac-surface ac-workspace" aria-label="账号管理">
-      <LoginProgress inline-details @view="viewLoginProgress" />
+      <LoginProgress @view="viewLoginProgress" />
       <div class="ac-top">
         <nav class="ac-tabs" aria-label="筛选账号状态">
           <button v-for="option in statusFilterOptions" :key="option.value"
@@ -74,6 +74,19 @@
         :total-count="accountListTotal" :page-size-options="pageSizeOptions" :custom-page-size-max="maxPageSize"
         unit="个账号" :disabled="loading" />
     </section>
+
+    <ModalShell :open="showLoginDetails" max-width="48rem" placement="end" :z-index="125"
+      panel-class="flex h-[calc(100dvh-32px)] max-h-[calc(100dvh-32px)] flex-col"
+      @close="showLoginDetails = false">
+      <ModalHeader title="本批账号详情" @close="showLoginDetails = false" />
+      <div class="ac-surface scrollbar-slim flex-1 overflow-y-auto p-4">
+        <template v-if="activeLoginTask">
+          <LoginProgress detail @view="loginDetailFilter = $event" />
+          <LoginAccountDetails v-model:filter="loginDetailFilter" :task="activeLoginTask" />
+        </template>
+        <p v-else class="text-muted-foreground">当前任务已结束或过期</p>
+      </div>
+    </ModalShell>
 
     <ModalShell
       :open="showBatchLoginDrawer"
@@ -693,6 +706,7 @@ import AccountIcon from './accounts/AccountIcon.vue'
 import AccountManageMenu from './accounts/AccountManageMenu.vue'
 import BatchLogin from './BatchLogin.vue'
 import LoginProgress from './accounts/LoginProgress.vue'
+import LoginAccountDetails from './accounts/LoginAccountDetails.vue'
 import { useBatchLoginStore } from '@/stores/batchLogin'
 import { storeToRefs } from 'pinia'
 import './accounts/accounts.css'
@@ -839,12 +853,14 @@ const router = useRouter()
 const route = useRoute()
 const showBatchLoginDrawer = ref(false)
 const batchLoginStore = useBatchLoginStore()
-const { busy: batchLoginBusy } = storeToRefs(batchLoginStore)
+const { busy: batchLoginBusy, task: activeLoginTask } = storeToRefs(batchLoginStore)
+const showLoginDetails = ref(false)
+const loginDetailFilter = ref<'all' | 'pending' | 'running' | 'success' | 'failed'>('all')
 const batchLoginMounted = ref(false)
 const batchLoginFilter = ref('all')
-function viewLoginProgress(filter: string) {
-  batchLoginFilter.value = filter
-  openBatchLoginDrawer()
+function viewLoginProgress(filter: typeof loginDetailFilter.value) {
+  loginDetailFilter.value = filter
+  showLoginDetails.value = true
 }
 
 function openBatchLoginDrawer() {
@@ -873,6 +889,10 @@ function handleBatchLoginImported() {
 }
 
 function handleBatchLoginEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && showLoginDetails.value) {
+    showLoginDetails.value = false
+    return
+  }
   if (event.key === 'Escape' && showBatchLoginDrawer.value) {
     closeBatchLoginDrawer()
   }
