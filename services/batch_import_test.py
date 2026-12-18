@@ -82,6 +82,7 @@ class BatchImportTests(unittest.TestCase):
     def test_failed_retry_keeps_good_account_and_success_promotes_same_identity(self):
         failed={'email':'UPPER@example.test','ok':False,'error':'fixture','attempted_at':1}
         first=self.service.save_login_result(failed,'Tester')
+        self.assertEqual(first['type'],'未读取')
         good={**failed,'ok':True,'access_token':'working','plan':'plus','attempted_at':2}
         second=self.service.save_login_result(good)
         self.assertEqual(second['profile_id'],first['profile_id'])

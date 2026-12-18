@@ -649,7 +649,8 @@ class AccountService:
                                status="正常", source_type="batch-login", login_failed=False,
                                last_refresh_error=None, last_token_refresh_error=None, invalid_count=0)
             elif not existing or existing.get("login_failed"):
-                current.update(access_token=key, status="异常", source_type="batch-login", login_failed=True,
+                current.update(access_token=key, type=current.get("type") or "未读取",
+                               status="异常", source_type="batch-login", login_failed=True,
                                last_refresh_error=error, last_refresh_error_at=self._now())
             else:
                 # A failed retry must not replace an existing working token or its status.
