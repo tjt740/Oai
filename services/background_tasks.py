@@ -42,7 +42,7 @@ class LoginTasks:
             task = self.tasks.get(task_id)
             return self._snapshot(task) if task and task['owner'] == owner else None
 
-    def start(self, owner, body, runner):
+    def start(self, owner, body, runner, save_result=None):
         with self.lock:
             self._prune()
             active = [t for t in self.tasks.values() if t['status'] == 'running']
@@ -62,10 +62,10 @@ class LoginTasks:
             }
             self.tasks[task['id']] = task
             initial = self._snapshot(task)
-        Thread(target=self._run, args=(task, body, runner), daemon=True, name='login-task').start()
+        Thread(target=self._run, args=(task, body, runner, save_result), daemon=True, name='login-task').start()
         return initial
 
-    def _run(self, task, body, runner):
+    def _run(self, task, body, runner, save_result=None):
         def process(index):
             account = body.accounts[index]
             with self.lock:
@@ -84,6 +84,12 @@ class LoginTasks:
                     message = str(error.detail.get('error') or message)
                 result = {'email': account.email.strip(), 'ok': False, 'error': message,
                           'duration_ms': int((time() - started) * 1000)}
+            result['attempted_at'] = started
+            if save_result:
+                try:
+                    save_result(result)
+                except Exception:
+                    result.update(imported=False, import_error='账号保存失败，请重试保存')
             with self.lock:
                 task['items'][index].update(state='success' if result.get('ok') else 'failed', result=result)
         try:
@@ -97,3 +103,21 @@ class LoginTasks:
                                     'error': '任务已中断，请重试未完成项', 'duration_ms': 0})
                 task['status'] = 'completed'
                 task['finished_at'] = time()
+
+    def retry_import(self, task_id, owner, save_result):
+        with self.lock:
+            task = self.tasks.get(task_id)
+            if not task or task['owner'] != owner:
+                return None
+            if task['status'] != 'completed':
+                raise HTTPException(409, detail={'error': '请等待当前批次完成'})
+            pending = [(item['index'], deepcopy(item['result'])) for item in task['items']
+                       if item['result'] and not item['result'].get('imported')]
+        for index, result in pending:
+            try:
+                save_result(result)
+            except Exception:
+                result.update(imported=False, import_error='账号保存失败，请重试保存')
+            with self.lock:
+                task['items'][index]['result'] = result
+        return self.get(task_id, owner)

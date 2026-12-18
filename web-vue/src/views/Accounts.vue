@@ -90,6 +90,10 @@
         <template v-if="activeLoginTask">
           <LoginProgress detail @view="loginDetailFilter = $event" />
           <LoginAccountDetails v-model:filter="loginDetailFilter" :task="activeLoginTask" />
+          <button v-if="activeLoginTask.items.some(item => item.result?.import_error)" type="button"
+            class="ac-clear mt-3" :disabled="batchLoginStore.importBusy" @click="batchLoginStore.retryImport()">
+            {{ batchLoginStore.importBusy ? '正在保存…' : '重试保存未导入账号' }}
+          </button>
         </template>
         <p v-else class="text-muted-foreground">当前任务已结束或过期</p>
       </div>
@@ -897,6 +901,11 @@ watch(
 function handleBatchLoginImported() {
   void loadData({ silentErrorToast: true })
 }
+
+watch(
+  [() => activeLoginTask.value?.id, () => activeLoginTask.value?.items.filter(item => item.result?.imported).length ?? 0],
+  ([, count]) => { if (count) void loadData({ silentErrorToast: true }) },
+)
 
 function handleBatchLoginEscape(event: KeyboardEvent) {
   if (event.key === 'Escape' && showLoginDetails.value) {

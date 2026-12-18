@@ -30,6 +30,7 @@
             <div><dt>出口 IP</dt><dd>{{ item.result?.login_ip || '未记录' }}</dd></div>
             <div><dt>导入情况</dt><dd>{{ importLabel(item) }}</dd></div>
           </dl>
+          <p v-if="item.result?.import_error" class="login-accounts__error">{{ item.result.import_error }}</p>
           <p v-if="item.state === 'failed'" class="login-accounts__error">{{ hideLinks(item.result?.error || '登录失败，未返回具体原因') }}</p>
           <p v-else-if="item.state === 'running'">正在处理，等待服务器返回结果。</p>
           <p v-else-if="item.state === 'pending'">等待处理，当前排队第 {{ queuePosition(item.index) }} 位。</p>

@@ -24,6 +24,9 @@ export interface LoginResult {
   session_token?: string
   cookie_header?: string
   imported?: boolean
+  import_error?: string
+  saved_account_id?: string
+  profile_error?: string
 }
 export interface LoginTask {
   id: string
@@ -81,11 +84,6 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
   }
   function apply(next: LoginTask | null) {
     if(next?.id !== task.value?.id) restoreBanner(next?.id)
-    if (next?.id === task.value?.id) {
-      for (const item of next?.items || []) {
-        if (item.result && task.value?.items[item.index]?.result?.imported) item.result.imported = true
-      }
-    }
     const finished = task.value?.id === next?.id && task.value?.status === 'running' && next?.status === 'completed'
     task.value = next
     now.value = Date.now()
@@ -147,8 +145,21 @@ export const useBatchLoginStore = defineStore('batch-login', () => {
       if (!task.value || task.value.status !== 'running') throw e
     } finally { submitting.value = false }
   }
+  async function retryImport() {
+    if (!task.value || importBusy.value) return
+    const taskId = task.value.id
+    const version = generation
+    const token = getAuthToken()
+    importBusy.value = true
+    try {
+      const next = await apiClient.post<unknown, LoginTask>('/api/batch-login/tasks/' + taskId + '/import', {}, { timeout: 120000 })
+      if (version === generation && token === getAuthToken() && task.value?.id === taskId) apply(next)
+    } catch (error) {
+      if (version === generation) useToast().error(hideLinks(error instanceof Error ? error.message : '保存失败，请重试'))
+    } finally { if (version === generation) importBusy.value = false }
+  }
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && task.value?.status === 'running') void sync()
   })
-  return { bannerMode, setBannerMode, task, busy, importBusy, results, syncError, now, start, sync, reset }
+  return { bannerMode, setBannerMode, task, busy, importBusy, results, syncError, now, start, sync, reset, retryImport }
 })

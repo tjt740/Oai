@@ -30,8 +30,8 @@ export function useBatchDetails(props: { task: LoginTask; filter: Filter }) {
   return { page, pages, selected, matched, visible, pinned, changePage }
 }
 
-// The batch flag records submission. The saved list is authoritative for account counts.
 export function importLabel(item: LoginTask['items'][number]) {
-  if (item.result?.imported) return '已提交'
+  if (item.result?.imported) return '已导入'
+  if (item.result?.import_error) return '保存失败'
   return item.state === 'running' || item.state === 'pending' ? '等待结果' : '未确认导入'
 }

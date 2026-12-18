@@ -59,6 +59,6 @@ test('submission labels do not claim that storage is confirmed', () => {
     item.state = i === 0 || i === 3 ? 'success' : 'failed'
     item.result = { imported: i < 2, extra: 'ignored' }
   })
-  assert.equal(importLabel(items[1]), '已提交')
+  assert.equal(importLabel(items[1]), '已导入')
   assert.equal(importLabel(items[3]), '未确认导入')
 })
