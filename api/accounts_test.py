@@ -171,6 +171,7 @@ class AccountImportTest(unittest.TestCase):
         app.include_router(accounts_api.create_router())
         self.client = TestClient(app)
         self.billing_schedule = patch.object(accounts_api.recharge_automation, "schedule").start()
+        self.api_key_schedule = patch.object(accounts_api.api_key_automation, "schedule").start()
         self.addCleanup(patch.stopall)
 
     def test_failed_login_is_listed_without_remote_refresh_or_key_import(self) -> None:
@@ -201,6 +202,7 @@ class AccountImportTest(unittest.TestCase):
         refresh_accounts.assert_not_called()
         import_credentials.assert_not_called()
         self.billing_schedule.assert_not_called()
+        self.api_key_schedule.assert_not_called()
 
     def test_failed_login_is_excluded_from_manual_refresh(self) -> None:
         with patch.object(
@@ -242,6 +244,7 @@ class AccountImportTest(unittest.TestCase):
         refresh_accounts.assert_not_called()
         import_credentials.assert_not_called()
         self.billing_schedule.assert_not_called()
+        self.api_key_schedule.assert_not_called()
 
     def test_overwrite_duplicate_replaces_old_token(self) -> None:
         existing = {"email": "person@example.test", "access_token": "old-token", "type": "Plus"}
@@ -264,6 +267,7 @@ class AccountImportTest(unittest.TestCase):
         self.assertEqual(add_items.call_args.args[0][0]["access_token"], "new-token")
         delete_accounts.assert_called_once_with(["old-token"], return_items=False, archive=False)
         self.billing_schedule.assert_called_once_with("new-token")
+        self.api_key_schedule.assert_called_once_with("new-token")
 
 
 if __name__ == "__main__":

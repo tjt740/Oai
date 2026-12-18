@@ -28,6 +28,7 @@ from services.openai_api_key_service import (
 )
 from services.openai_billing_service import OpenAIBillingError, openai_billing_service
 from services import recharge_automation
+from services import api_key_automation
 
 
 class AccountCreateRequest(BaseModel):
@@ -672,6 +673,7 @@ def create_router() -> APIRouter:
             }
         for token in refresh_tokens:
             recharge_automation.schedule(token)
+            api_key_automation.schedule(token)
         return response
 
     @router.delete("/api/accounts")

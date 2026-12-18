@@ -34,6 +34,7 @@ class BatchImportTests(unittest.TestCase):
         self.metadata = self.stack.enter_context(patch.object(self.service, 'fetch_remote_info', return_value=None))
         self.credentials = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'import_credentials'))
         self.billing = self.stack.enter_context(patch.object(batch_import.recharge_automation, 'query_and_save', return_value={}))
+        self.api_keys = self.stack.enter_context(patch.object(batch_import.api_key_automation, 'extract_and_save', return_value={}))
         app = FastAPI()
         app.include_router(batch_login.create_router())
         app.include_router(accounts.create_router())
@@ -81,6 +82,7 @@ class BatchImportTests(unittest.TestCase):
         self.assertEqual(self.credentials.call_count,1)
         self.assertEqual(self.billing.call_count,1)
         self.billing.assert_called_once_with('fixture-token')
+        self.api_keys.assert_called_once_with('fixture-token')
 
     def test_failed_retry_keeps_good_account_and_success_promotes_same_identity(self):
         failed={'email':'UPPER@example.test','ok':False,'error':'fixture','attempted_at':1}
@@ -146,3 +148,11 @@ class BatchImportTests(unittest.TestCase):
         saved = self.service.get_account('billing-token')
         self.assertIsNotNone(saved)
         self.assertNotIn('recharge_info', saved)
+
+    def test_api_key_failure_does_not_undo_successful_import(self):
+        self.api_keys.side_effect = RuntimeError('platform unavailable')
+        result = {'email': 'key@example.test', 'ok': True, 'access_token': 'key-token'}
+        batch_import.persist_login_result(result, 'Tester')
+        self.assertTrue(result['imported'])
+        self.assertIn('platform unavailable', result['api_key_error'])
+        self.assertIsNotNone(self.service.get_account('key-token'))

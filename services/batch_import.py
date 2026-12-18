@@ -3,6 +3,7 @@ from time import time
 from services.account_service import account_service
 from services.openai_api_key_service import openai_api_key_service
 from services import recharge_automation
+from services import api_key_automation
 
 
 def persist_login_result(result: dict, creator: str = "系统") -> None:
@@ -26,3 +27,8 @@ def persist_login_result(result: dict, creator: str = "系统") -> None:
             # Billing is supplementary data. Never roll back a successful login
             # or invent a payment timestamp when the upstream query fails.
             result["recharge_error"] = str(exc)[:300]
+        try:
+            api_key_automation.extract_and_save(saved["access_token"])
+        except Exception as exc:
+            # Platform/API-key errors must not undo the saved ChatGPT login.
+            result["api_key_error"] = str(exc)[:300]
