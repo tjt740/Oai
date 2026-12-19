@@ -88,7 +88,6 @@ func (c *protocolClient) authorizePlatform(ctx context.Context) (*PlatformTokens
 	}
 	q.Set("device_id", deviceID)
 	q.Set("screen_hint", "login")
-	q.Set("max_age", "0")
 	q.Set("login_hint", c.in.Email)
 	q.Set("scope", "openid profile email offline_access")
 	q.Set("response_type", "code")
@@ -128,7 +127,21 @@ func (c *protocolClient) authorizePlatform(ctx context.Context) (*PlatformTokens
 			}
 		case strings.Contains(callback, "/log-in/password"):
 			if strings.TrimSpace(c.in.Password) == "" {
-				return nil, fmt.Errorf("Platform 授权要求账号密码，但本次登录没有可用密码")
+				if c.in.FetchCode == nil {
+					return nil, fmt.Errorf("Platform 授权需要账号密码或邮箱验证码，本次登录未提供可用验证方式")
+				}
+				// Continue the current authorization through its email verification page.
+				// The server must accept that method before we request or submit a code.
+				emailURL := authPageWithPath(callback, "/email-verification")
+				landing, _, emailErr := c.followPlatformRedirects(ctx, emailURL, callback, state)
+				if emailErr != nil {
+					return nil, fmt.Errorf("Platform 邮箱验证入口不可用: %w", emailErr)
+				}
+				if !strings.Contains(landing, "/email-verification") && !platformCallbackHasCode(landing, state) {
+					return nil, fmt.Errorf("Platform 未接受邮箱验证，请使用该账号支持的登录方式")
+				}
+				callback = landing
+				continue
 			}
 			next, err = c.submitLoginPassword(ctx, callback, c.in.Password)
 			if err != nil {

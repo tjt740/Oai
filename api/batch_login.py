@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from threading import Lock
 import time
-from typing import Any
+from typing import Any, Literal
 from urllib import error, request
 
 from fastapi import APIRouter, Header, HTTPException
@@ -177,14 +177,18 @@ def create_router() -> APIRouter:
         for index, account in enumerate(body.accounts, start=1):
             _validate_login_account(account, index)
         return login_tasks.start(str(identity.get('id') or 'admin'), body, _run_batch_login,
-                                 lambda result: persist_login_result(result, str(identity.get('name') or '管理员')))
+                                 lambda result, original: persist_login_result(
+                                     result, str(identity.get('name') or '管理员'), original=original))
 
     @router.post('/api/batch-login/tasks/{task_id}/import')
-    async def retry_import(task_id: str, authorization: str | None = Header(default=None)):
+    async def retry_import(task_id: str, authorization: str | None = Header(default=None),
+                           duplicate_mode: Literal['overwrite', 'skip'] = 'overwrite'):
         identity = require_admin(authorization)
         task = await run_in_threadpool(
             login_tasks.retry_import, task_id, str(identity.get('id') or 'admin'),
-            lambda result: persist_login_result(result, str(identity.get('name') or '管理员')),
+            lambda result, original: persist_login_result(
+                result, str(identity.get('name') or '管理员'), original=original,
+                skip_existing=duplicate_mode == 'skip'),
         )
         if task is None:
             raise HTTPException(404, detail={'error': '任务已过期或服务已重启'})

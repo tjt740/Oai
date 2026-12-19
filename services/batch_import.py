@@ -1,13 +1,19 @@
 """Save completed login results independently of the browser's lifetime."""
 from time import time
 from services.account_service import account_service
+from services.import_source import Original
 from services.openai_api_key_service import openai_api_key_service
 from services import recharge_automation
 
 
-def persist_login_result(result: dict, creator: str = "系统") -> None:
+def persist_login_result(result: dict, creator: str = "系统", *, original: Original | None = None,
+                         skip_existing: bool = False) -> None:
     result.setdefault("attempted_at", time())
-    saved = account_service.save_login_result(result, creator)
+    saved = account_service.save_login_result(result, creator, original=original, skip_existing=skip_existing)
+    if skip_existing and saved.get("last_login_at") != result["attempted_at"]:
+        result.update(imported=True, skipped=True, saved_account_id=saved["profile_id"])
+        result.pop("import_error", None)
+        return
     is_latest_login = result.get("ok") and saved.get("last_login_at") == result["attempted_at"]
     if is_latest_login:
         openai_api_key_service.import_credentials(result, deferred=bool(saved.get("deferred_key")))

@@ -13,6 +13,7 @@ from typing import Any
 from services.account_data import AccountArchive, group_paths, profile
 from services.account_events import account_events
 from services.config import DATA_DIR, config
+from services.import_source import Original, OriginalStore, parse_originals
 from services.log_service import (
     LOG_TYPE_ACCOUNT,
     log_service,
@@ -50,6 +51,7 @@ class AccountService:
         storage_path = getattr(self.storage, "file_path", None)
         archive_dir = storage_path.parent if isinstance(storage_path, Path) else DATA_DIR
         self._archive = AccountArchive(archive_dir / "account_data_archive.db")
+        self._originals = OriginalStore(archive_dir / "account_originals.key")
 
     @staticmethod
     def _now() -> str:
@@ -623,7 +625,37 @@ class AccountService:
         ]
         return self._add_account_payloads(payloads, return_items=return_items)
 
-    def save_login_result(self, result: dict, creator: str = "系统") -> dict:
+    def _seal_original_locked(self, original: Original) -> str:
+        # Never generate a replacement key over an existing encrypted collection.
+        create = not self._originals.key_path.exists() and not any(
+            row.get("import_original") for row in self._accounts.values())
+        return self._originals.seal(original, create=create)
+
+    def export_originals(self, rows: list[dict]) -> str:
+        return self._originals.export(rows)
+
+    def restore_originals(self, profile_ids: list[str], source: str) -> int:
+        parsed = parse_originals(source)
+        originals = dict(parsed)
+        if len(originals) != len(parsed):
+            raise ValueError("原文中有重复邮箱，请每个邮箱只保留一条")
+        ids = set(profile_ids)
+        with self._lock:
+            targets = {k: v for k, v in self._accounts.items() if v["profile_id"] in ids}
+            if len(targets) != len(ids) or any(v.get("import_original") for v in targets.values()):
+                raise ValueError("账号或原文已变更，请重新导出")
+            emails = {k: str(v.get("email") or "").strip().casefold() for k, v in targets.items()}
+            if len(set(emails.values())) != len(ids) or set(emails.values()) != originals.keys():
+                raise ValueError("请只粘贴缺少原文的账号资料，每个邮箱一条。此次未保存。")
+            updated = dict(self._accounts)
+            for key, email in emails.items():
+                updated[key] = {**targets[key], "import_original": self._seal_original_locked(originals[email])}
+            self.storage.save_accounts(list(updated.values()))
+            self._accounts = updated
+            return len(targets)
+
+    def save_login_result(self, result: dict, creator: str = "系统", *, original: Original | None = None,
+                          skip_existing: bool = False) -> dict:
         """Persist one login outcome atomically, keeping the account's existing identity."""
         email = str(result.get("email") or "").strip().lower()
         if not email:
@@ -638,12 +670,14 @@ class AccountService:
             matching = {k: v for k, v in self._accounts.items() if str(v.get("email") or "").strip().lower() == email}
             existing = next((v for v in matching.values() if not v.get("login_failed")), next(iter(matching.values()), {}))
             attempted_at = float(result.get("attempted_at") or time.time())
-            if float(existing.get("last_login_at") or 0) > attempted_at:
+            if (skip_existing and existing) or float(existing.get("last_login_at") or 0) > attempted_at:
                 return dict(existing)
             error = re.sub(r"(?:https?|socks5h?)://\S+", "[链接已隐藏]", str(result.get("error") or "登录失败"))[:1000]
             current = dict(existing)
             if not existing:
                 current["deferred_key"] = True
+            if original is not None and (ok or not existing or existing.get("login_failed")):
+                current["import_original"] = self._seal_original_locked(original)
             current.update(email=email, last_login_at=attempted_at, last_login_error="" if ok else error)
             if ok:
                 for field in ("account_id", "proxy", "login_ip", "login_socks5", "login_ip_source", "login_network_at", "session_token", "cookie_header"):
@@ -680,7 +714,7 @@ class AccountService:
             return {"added": 0, "skipped": 0, "items": self.list_accounts() if return_items else []}
         return self._add_account_payloads([
             {"access_token": token, "source_type": self._normalize_source_type(source_type),
-             "created_by_admin": created_by_admin}
+             "created_by_admin": created_by_admin, "_original": Original(token, time.time_ns())}
             for token in tokens
         ], return_items=return_items)
 
@@ -701,6 +735,10 @@ class AccountService:
         with self._lock:
             added = 0
             skipped = 0
+            for payload in deduped.values():
+                original = payload.pop("_original", None)
+                if isinstance(original, Original):
+                    payload["import_original"] = self._seal_original_locked(original)
             by_email = {
                 row["email"].strip().casefold(): row
                 for row in self._accounts.values() if isinstance(row.get("email"), str) and row["email"].strip()
@@ -798,6 +836,7 @@ class AccountService:
             if current is None:
                 return None
             next_updates = dict(updates)
+            next_updates.pop("import_original", None)
             next_updates.pop("profile_id", None)
             next_updates.pop("created_by_admin", None)
             account = self._normalize_account({**current, **next_updates, "access_token": access_token})

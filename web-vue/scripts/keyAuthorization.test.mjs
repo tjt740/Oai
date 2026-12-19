@@ -30,7 +30,7 @@ test('failed login cannot be used for a Key action', async () => {
 
 test('missing Platform authorization supplies a safe reason without a login prompt', async () => {
   const row = { ...pending, openai_api_key: { platform_error: 'Platform 授权要求账号密码，但本次登录没有可用密码' } }
-  await assert.rejects(keyActionAccount(row, async () => [row]), /Platform 要求验证账号密码/)
+  await assert.rejects(keyActionAccount(row, async () => [row]), /Platform 授权未完成/)
   await assert.rejects(keyActionAccount(pending, async () => [pending]), /尚未获得 Platform 授权/)
   assert.doesNotMatch(platformAuthorizationMessage('callback https://example.invalid?code=secret'), /https|secret|无头/)
 })

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 import uuid
@@ -27,6 +28,7 @@ from services.account_status import (
     account_status_payload,
 )
 from services.config import config
+from services.import_source import Original
 from services.oauth_login_service import OAuthLoginError, oauth_login_service
 from services.openai_api_key_service import (
     OpenAIAPIKeyError,
@@ -88,6 +90,11 @@ class DirectoryExport(DirectoryFilters, extra="forbid"):
 class ClaimUpdate(BaseModel, extra="forbid"):
     profile_ids: list[str] = Field(min_length=1, max_length=500)
     claimed: StrictBool
+
+
+class RestoreOriginals(BaseModel, extra="forbid"):
+    profile_ids: list[str] = Field(min_length=1, max_length=10000)
+    source_text: str = Field(min_length=1, max_length=4_000_000)
 
 
 class AccountCreateRequest(BaseModel):
@@ -285,6 +292,11 @@ def _account_for_api(account: dict[str, Any], *, summary: dict[str, Any] | None 
         and key not in {"quota", "limits_progress", "restore_at", "default_model_slug"}
     }
     for key in (
+        "import_original",
+        "original_text",
+        "password",
+        "totp_secret",
+        "otp_url",
         "cookie_header",
         "session_token",
         "refresh_token",
@@ -546,9 +558,7 @@ def create_router() -> APIRouter:
             raise HTTPException(409, detail={"error": str(exc)}) from exc
         return {"updated": updated}
 
-    @router.post("/api/accounts/profile-export")
-    def export_profiles(body: DirectoryExport, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
+    def export_rows(body: DirectoryExport):
         summaries = openai_api_key_service.directory_summaries() if body.keyword or body.sort_by or body.api_missing else {}
         rows = _directory_rows(account_service.list_accounts(), body, summaries, now=time.time())
         if body.scope == "selected":
@@ -556,6 +566,40 @@ def create_router() -> APIRouter:
             rows = [item for item in rows if item.get("profile_id") in ids]
             if not ids or {item["profile_id"] for item in rows} != ids or len(rows) != len(ids):
                 raise HTTPException(409, detail={"error": "所选账号已变更，请刷新后重新选择"})
+        return rows
+
+    @router.post("/api/accounts/original-export")
+    def export_originals(body: DirectoryExport, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        rows = export_rows(body)
+        if not rows:
+            raise HTTPException(409, detail={"error": "当前范围没有可导出的账号"})
+        headers = {"Cache-Control": "no-store"}
+        missing = [{"id": row["profile_id"], "email": profile_text(row.get("email"))}
+                   for row in rows if not row.get("import_original")]
+        if missing:
+            return JSONResponse({"missing": missing}, headers=headers)
+        try:
+            text = account_service.export_originals(rows)
+        except ValueError as exc:
+            raise HTTPException(409, detail={"error": str(exc)}) from exc
+        return JSONResponse({"text": text, "count": len(rows)}, headers=headers)
+
+    @router.post("/api/accounts/restore-originals")
+    def restore_originals(body: RestoreOriginals, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            saved = account_service.restore_originals(body.profile_ids, body.source_text)
+        except ValueError as exc:
+            raise HTTPException(409, detail={"error": str(exc)}) from exc
+        except OSError as exc:
+            raise HTTPException(500, detail={"error": "原文保存失败，请检查存储和原文密钥"}) from exc
+        return JSONResponse({"saved": saved}, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/accounts/profile-export")
+    def export_profiles(body: DirectoryExport, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        rows = export_rows(body)
         # Project only fields used by the profile file, never the full directory payload.
         fields = ("email", "account_id", "user_id", "type")
         items = [{key: profile_text(row.get(key)) for key in fields} for row in rows]
@@ -715,6 +759,20 @@ def create_router() -> APIRouter:
                 duplicate_skipped += 1
                 continue
             cleaned = dict(item)
+            cleaned.pop("import_original", None)
+            cleaned.pop("_original", None)
+            raw = cleaned.pop("original_text", None)
+            if raw is not None:
+                if not isinstance(raw, str) or not token or len(raw) > 4_000_000:
+                    raise HTTPException(400, detail={"error": "请检查导入原文"})
+                if raw.lstrip("\ufeff").strip() != token:
+                    try:
+                        session = json.loads(raw.lstrip("\ufeff"))
+                    except (ValueError, RecursionError):
+                        session = None
+                    if not isinstance(session, dict) or _account_payload_token(session) != token:
+                        raise HTTPException(400, detail={"error": "原文与导入账号不一致"})
+                cleaned["_original"] = Original(raw, time.time_ns())
             cleaned.pop("recharge_info", None)
             # Manual claim records may only be set by the administrator action.
             for key in ("claim_status", "claim_available_at", "claimed_at", "claimed_by"):
@@ -725,7 +783,7 @@ def create_router() -> APIRouter:
                 cleaned.pop(key, None)
             account_payloads.append(cleaned)
             if not cleaned.get("login_failed"):
-                credential_payloads.append(dict(item))
+                credential_payloads.append({k: v for k, v in item.items() if k != "original_text"})
 
         source_tokens = []
         for token in _unique_tokens(body.tokens):
@@ -746,7 +804,7 @@ def create_router() -> APIRouter:
                     continue
                 replaced_tokens.append(old_token)
                 payload["created_by_admin"] = existing.get("created_by_admin", "")
-                for field in ("proxy", "group_id", "created_at", "login_ip", "login_socks5", "login_network_at",
+                for field in ("import_original", "proxy", "group_id", "created_at", "login_ip", "login_socks5", "login_network_at",
                               "login_ip_source", "claimed_at", "claimed_by", "recharge_info"):
                     if field.startswith("login_") and payload.get("login_network_at"):
                         continue

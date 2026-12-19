@@ -3,8 +3,8 @@ import type { Account } from '@/api/accounts'
 // Login errors can contain callback URLs. Only show known, non-sensitive reasons.
 export function platformAuthorizationMessage(error?: string): string {
   const reason = error || ''
-  if (reason.includes('要求账号密码')) {
-    return 'Platform 要求验证账号密码，本次登录没有可用密码。请在协议登录时提供有效的账号密码。'
+  if (reason.includes('要求账号密码') || reason.includes('需要账号密码或邮箱验证码')) {
+    return 'Platform 授权未完成。请重新提交该账号的原始登录资料，完成密码或邮箱验证码验证。'
   }
   if (reason.includes('要求身份验证器')) return 'Platform 需要身份验证器验证，本次授权未完成。'
   if (reason.includes('要求邮箱验证码')) return 'Platform 需要邮箱验证码，本次授权未完成。'

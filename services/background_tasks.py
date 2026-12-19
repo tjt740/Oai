@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from services.import_source import parse_originals
+
 
 class LoginTasks:
     def __init__(self, ttl=3600):
@@ -83,6 +85,16 @@ class LoginTasks:
                     return self._snapshot(task)
             if len(active) >= 4:
                 raise HTTPException(429, detail={'error': '当前任务较多，请稍后重试'})
+            source = getattr(body, 'source_text', '')
+            originals = [None] * len(body.accounts)
+            if source:
+                try:
+                    rows = parse_originals(source)
+                    if [email for email, _ in rows] != [a.email.strip().casefold() for a in body.accounts]:
+                        raise ValueError('账号数量或顺序与原始资料不一致，请检查输入')
+                    originals = [row for _, row in rows]
+                except ValueError as exc:
+                    raise HTTPException(400, detail={'error': str(exc)}) from exc
             completed = sorted((t for t in self.tasks.values() if t['finished_at']), key=lambda t: t['finished_at'])
             while len(self.tasks) >= 20 and completed:
                 del self.tasks[completed.pop(0)['id']]
@@ -90,7 +102,8 @@ class LoginTasks:
                 'id': uuid4().hex, 'owner': owner, 'status': 'running',
                 'created_at': time(), 'finished_at': None, 'total': len(body.accounts),
                 'input': {
-                    'source_text': getattr(body, 'source_text', ''),
+                    'source_text': source,
+                    'originals': originals,
                     'accounts': [a.model_dump() if hasattr(a, 'model_dump') else vars(a).copy() for a in body.accounts],
                     'proxy': body.proxy, 'concurrency': body.concurrency,
                 },
@@ -124,7 +137,7 @@ class LoginTasks:
             result['attempted_at'] = started
             if save_result:
                 try:
-                    save_result(result)
+                    save_result(result, task['input']['originals'][index])
                 except Exception:
                     result.update(imported=False, import_error='账号保存失败，请重试保存')
             with self.lock:
@@ -152,7 +165,7 @@ class LoginTasks:
                        if item['result'] and not item['result'].get('imported')]
         for index, result in pending:
             try:
-                save_result(result)
+                save_result(result, task['input']['originals'][index])
             except Exception:
                 result.update(imported=False, import_error='账号保存失败，请重试保存')
             with self.lock:
