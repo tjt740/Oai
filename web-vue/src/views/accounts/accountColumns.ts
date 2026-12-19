@@ -4,7 +4,7 @@ export const ACCOUNT_COLUMN_DEFINITIONS = [
   { key: 'type', label: '套餐', width: 92 },
   { key: 'claim_status', label: '领取状态', width: 92 },
   { key: 'api_key', label: 'API Key', width: 172 },
-  { key: 'api_balance', label: 'API 余额', width: 136 },
+  { key: 'api_balance', label: 'API 余额', width: 152 },
   { key: 'api_quota', label: 'API 总额度', width: 112 },
   { key: 'recharge_time', label: '充值时间（账单核验）', width: 178 },
   { key: 'claim_available_at', label: '预计可领时间', width: 142 },

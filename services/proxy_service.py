@@ -15,6 +15,7 @@ from typing import Callable, Mapping
 from urllib import request as urllib_request
 from urllib.parse import urlparse
 
+from curl_cffi import CurlOpt
 from curl_cffi.requests import Session
 
 from services.config import config
@@ -41,8 +42,8 @@ def normalize_proxy_url(url: str) -> str:
     lowered = candidate.lower()
     if lowered.startswith("socks://"):
         return "socks5h://" + candidate[len("socks://") :]
-    if lowered.startswith("socks5://"):
-        return "socks5h://" + candidate[len("socks5://") :]
+    if lowered.startswith(("socks5://", "socks5h://")):
+        return _replace_proxy_scheme(candidate, "socks5h")
     return candidate
 
 
@@ -268,7 +269,8 @@ class ProxySettingsStore:
 
         runtime_proxy = ""
         runtime_proxy_source = "runtime"
-        if upstream and runtime_enabled and egress_mode == "single_proxy":
+        account_request = account is not None and not resource
+        if (upstream or account_request) and runtime_enabled and egress_mode == "single_proxy":
             resource_proxy = _clean(runtime.get("resource_proxy_url")) if resource else ""
             runtime_proxy = _runtime_proxy_for_environment(resource_proxy or _clean(runtime.get("proxy_url")))
             runtime_proxy_source = "runtime_resource" if resource_proxy else "runtime"
@@ -347,6 +349,14 @@ class ProxySettingsStore:
             egress_key = _egress_key_for_proxy(runtime_proxy)
             egress_label = runtime_proxy_source
 
+        # The login core also uses this deployment default. Resolve it at request
+        # time so existing accounts inherit changes without copying credentials.
+        if account_request and not selected_proxy and not terminal:
+            login_proxy = _clean(os.getenv("OAI_LOGIN_PROXY"))
+            if login_proxy:
+                selected_proxy = login_proxy
+                source = egress_key = egress_label = "login_env"
+
         return ProxyRuntimeProfile(
             proxy_url=normalize_proxy_url(selected_proxy),
             proxy_source=source,
@@ -405,11 +415,7 @@ class ProxySettingsStore:
         **session_kwargs,
     ) -> dict[str, object]:
         profile = self.get_profile(account=account, proxy=proxy, resource=resource, upstream=upstream)
-        if profile.proxy_url:
-            session_kwargs["proxy"] = profile.proxy_url
-        if profile.skip_ssl_verify:
-            session_kwargs["verify"] = False
-        return session_kwargs
+        return self.build_session_kwargs_from_profile(profile, **session_kwargs)
 
     @staticmethod
     def build_session_kwargs_from_profile(
@@ -418,6 +424,10 @@ class ProxySettingsStore:
     ) -> dict[str, object]:
         if profile.proxy_url:
             session_kwargs["proxy"] = profile.proxy_url
+            # libcurl can silently ignore an explicit proxy when NO_PROXY matches.
+            session_kwargs["curl_options"] = {**(session_kwargs.get("curl_options") or {}), CurlOpt.NOPROXY: ""}
+        elif profile.proxy_source.endswith("_direct"):
+            session_kwargs["curl_options"] = {**(session_kwargs.get("curl_options") or {}), CurlOpt.NOPROXY: "*"}
         if profile.skip_ssl_verify:
             session_kwargs["verify"] = False
         return session_kwargs
@@ -862,7 +872,7 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
     candidate = normalize_proxy_url(_clean(url))
     proxy_source = "input"
     if not candidate:
-        profile = proxy_settings.get_profile(upstream=True)
+        profile = proxy_settings.get_profile(account={}, upstream=True)
         candidate = profile.proxy_url
         proxy_source = profile.proxy_source
     result_base = {"proxy_source": proxy_source, "has_proxy": bool(candidate)}
@@ -882,20 +892,28 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
             "error": "invalid proxy url",
             **result_base,
         }
-    session = Session(impersonate="edge101", verify=not proxy_settings.should_skip_ssl_verify(), proxy=candidate)
+    session = Session(impersonate="chrome", verify=not proxy_settings.should_skip_ssl_verify(),
+                      proxy=candidate, curl_options={CurlOpt.NOPROXY: ""})
     started = time.perf_counter()
     try:
         response = session.get(
             "https://chatgpt.com/api/auth/csrf",
-            headers={"user-agent": "Mozilla/5.0 (chatgpt2api proxy test)"},
+            allow_redirects=False,
             timeout=timeout,
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
+        ok = False
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+                ok = isinstance(payload, dict) and bool(payload.get("csrfToken"))
+            except ValueError:
+                pass
         return {
-            "ok": response.status_code < 500,
+            "ok": ok,
             "status": int(response.status_code),
             "latency_ms": latency_ms,
-            "error": None if response.status_code < 500 else f"HTTP {response.status_code}",
+            "error": None if ok else (f"HTTP {response.status_code}" if response.status_code != 200 else "代理测试响应无效"),
             **result_base,
         }
     except Exception as exc:

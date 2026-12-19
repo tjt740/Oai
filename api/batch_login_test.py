@@ -125,3 +125,27 @@ class RoutesTests(unittest.TestCase):
             self.assertFalse(self.client.get('/api/batch-login/tasks/' + key + '/input').json()['available'])
             batch_login.login_tasks.tasks[key]['finished_at'] = time.time() - 3601
             self.assertEqual(self.client.get('/api/batch-login/tasks/' + key + '/input').status_code, 404)
+
+
+class LoginProxyAuditTests(unittest.TestCase):
+    def test_record_effective_endpoint_without_copying_environment_credentials(self):
+        with patch.dict('os.environ', {'OAI_LOGIN_PROXY': 'socks5h://fixture:private@default.test:1080'}), \
+             patch.object(batch_login, '_ensure_login_service'), patch.object(batch_login.request, 'urlopen') as core:
+            core.return_value.__enter__.return_value.read.return_value = (
+                b'{"results":[{"email":"a@test.invalid","ok":true,"login_ip":"192.0.2.1"}]}'
+            )
+            for own, common, expected in (
+                ('', '', 'default.test:1080'),
+                ('', 'socks5://one.test:1234', 'one.test:1234'),
+                ('socks5://two.test:3456', 'socks5://one.test:1234', 'two.test:3456'),
+                ('http://local.test:3128', '', ''),
+            ):
+                body = batch_login.BatchLoginRequest(
+                    accounts=[batch_login.BatchLoginAccount(email='a@test.invalid', password='fixture', proxy=own)],
+                    proxy=common,
+                )
+                result = batch_login._run_batch_login(body)['results'][0]
+                self.assertEqual(result['login_socks5'], expected)
+                self.assertEqual(result['login_ip'], '192.0.2.1')
+                self.assertNotIn('private', str(result))
+                self.assertNotIn(b'private', core.call_args.args[0].data)

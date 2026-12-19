@@ -26,7 +26,10 @@
             <span v-else>{{ summary?.has_key ? '未保存完整 Key' : openAIAPIKeyPreviewText(item) }}</span>
           </dd></div>
           <div><dt>Key 有效期</dt><dd>{{ openAIAPIKeyExpiryText(item) }}</dd></div>
-          <div><dt>API 余额</dt><dd :class="{ 'ac-balance': summary?.balance != null }">{{ openAIAPIKeyBalanceText(item) }}</dd></div>
+          <div><dt>API 余额</dt>
+            <dd v-if="hasBalance(item)" class="ac-balance">{{ openAIAPIKeyBalanceText(item) }}</dd>
+            <dd v-else><BalanceRefreshButton :item="item" inline /></dd>
+          </div>
           <div v-if="summary?.credit_expires_at"><dt>余额有效期</dt><dd>{{ openAIAPIKeyCreditExpiryText(item) }}</dd></div>
           <div><dt>API 总额度</dt><dd :class="{ 'ac-granted': summary?.total_granted != null }">{{ openAIAPIKeyBalanceText(item, 'total_granted') }}</dd></div>
           <div><dt>本月 API 用量</dt><dd :class="{ 'ac-used': summary?.total_used != null }">{{ openAIAPIKeyBalanceText(item, 'total_used') }}</dd></div>
@@ -44,6 +47,7 @@ import type { Account } from '@/api/accounts'
 import AccountCopyCell from './AccountCopyCell.vue'
 import AccountIcon from './AccountIcon.vue'
 import BalanceRefreshButton from './BalanceRefreshButton.vue'
+import { hasBalance } from './balanceAction'
 import {
   accountPrimaryText, formatAccountDate, openAIAPIKeyBalanceText,
   openAIAPIKeyCreditExpiryText, openAIAPIKeyExpiryText, openAIAPIKeyPreviewText, openAIAPIKeyText,
