@@ -30,5 +30,8 @@ def due_for_check(account: dict, record: dict, now: float, refresh_seconds: int)
         return False
     if account.get("deferred_key") and not record.get("api_key"):
         return True
+    if account.get("deferred_key") and not (record.get("credit_benefit") or {}).get("received"):
+        attempted = directory_timestamp((record.get("credit_benefit") or {}).get("checked_at")) or 0
+        return not attempted or now - attempted >= 300
     checked = directory_timestamp(record.get("last_checked_at")) or 0
     return checked < due or now - checked >= refresh_seconds

@@ -123,6 +123,10 @@ def _find_api_key(payload: object) -> str:
 
 
 def _credit_grants(payload: object) -> list[dict[str, Any]]:
+    if isinstance(payload, dict) and isinstance(payload.get("grants"), dict):
+        data = payload["grants"].get("data")
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
     if isinstance(payload, dict) and isinstance(payload.get("grants"), list):
         return [item for item in payload["grants"] if isinstance(item, dict)]
     for item in _walk_dicts(payload):
@@ -132,10 +136,33 @@ def _credit_grants(payload: object) -> list[dict[str, Any]]:
     return []
 
 
+def _benefit_received(benefit: dict, payload: object) -> bool:
+    if benefit.get("received"):
+        return True
+    try:
+        amount = float(benefit["amount_usd"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    expiry = _parse_timestamp(benefit.get("expires_at"))
+    if not expiry or not math.isfinite(amount) or amount <= 0 or "prior_grant_ids" not in benefit:
+        return False
+    return any(
+        grant.get("id") and grant["id"] not in benefit["prior_grant_ids"]
+        and grant.get("grant_amount") == amount and not grant.get("is_scheduled")
+        and abs((_parse_timestamp(grant.get("expires_at")) or 0) - expiry) < 1
+        for grant in _credit_grants(payload)
+    )
+
+
 def _credit_expiry(payload: object, *, now: float | None = None) -> str:
     current = time.time() if now is None else now
     expiries: list[float] = []
     for grant in _credit_grants(payload):
+        if grant.get("is_scheduled"):
+            continue
+        if isinstance(grant.get("grant_amount"), (int, float)) and isinstance(grant.get("used_amount"), (int, float)):
+            if grant["grant_amount"] <= grant["used_amount"]:
+                continue
         available = None
         for name in ("amount_available", "total_available", "balance", "remaining"):
             if grant.get(name) is not None:
@@ -287,6 +314,9 @@ class OpenAIAPIKeyService:
             "last_error": _clean(record.get("last_error")),
             "last_checked_at": _clean(record.get("last_checked_at")),
             "last_attempt_at": _clean(record.get("last_attempt_at")),
+            "credit_benefit": ({key: record["credit_benefit"].get(key) for key in
+                                ("status", "received", "amount_usd", "expires_at", "checked_at", "reason")}
+                               if record.get("credit_benefit") else None),
         }
 
     def overview_records(self) -> dict[str, dict[str, Any]]:
@@ -515,6 +545,36 @@ class OpenAIAPIKeyService:
     def extract(self, account: dict[str, Any]) -> dict[str, Any]:
         return self._sync(account, create_key=True)
 
+    def claim_subscription_credits(self, account: dict[str, Any]) -> dict[str, Any]:
+        from services.subscription_credits import activate
+        record = self._record(account)
+        benefit = record.get("credit_benefit") or {}
+        if (benefit.get("status") != "active" or benefit.get("organization_id") != record.get("organization_id")
+                or benefit.get("source_account_id") != account.get("account_id")):
+            try:
+                benefit = activate(self, account)
+            except Exception as exc:
+                from services.openai_billing_service import OpenAIBillingError
+                message = str(exc) if isinstance(exc, (OpenAIAPIKeyError, OpenAIBillingError)) else "订阅额度领取失败：上游连接或页面验证异常，请稍后重试"
+                self._update(account_identity(account), {"last_error": message, "status": "error", "last_attempt_at": _now_iso()})
+                if isinstance(exc, OpenAIAPIKeyError):
+                    raise
+                raise OpenAIAPIKeyError(message) from exc
+        result = self._sync(account, create_key=benefit.get("status") == "active")
+        created, api_key = result.get("created"), result.get("api_key")
+        for _ in range(2):
+            state = result["item"].get("credit_benefit") or {}
+            if benefit.get("status") != "active" or not state or state.get("received") or result.get("warning"):
+                break
+            time.sleep(3)
+            result = self._sync(account, create_key=False)
+        result.update(created=created, api_key=api_key)
+        if benefit.get("status") != "active":
+            result["warning"] = "领取申请尚在处理，稍后核对原申请"
+        elif not (result["item"].get("credit_benefit") or {}).get("received"):
+            result["warning"] = result.get("warning") or "订阅已关联，额度尚未确认到账"
+        return result
+
     def _sync(self, account: dict[str, Any], *, create_key: bool) -> dict[str, Any]:
         identity = account_identity(account)
         lock = self._account_lock(identity)
@@ -597,6 +657,11 @@ class OpenAIAPIKeyService:
                     "last_error": usage_error,
                     "last_checked_at": _now_iso(),
                     "usage_checked_at": "" if usage_error else _now_iso(),
+                    **({"credit_benefit": {
+                        **existing["credit_benefit"],
+                        "received": _benefit_received(existing["credit_benefit"], credits),
+                        "checked_at": _now_iso(),
+                    }} if (existing.get("credit_benefit") or {}).get("status") == "active" else {}),
                 })
                 return {
                     "item": self.summary(record),
@@ -651,8 +716,7 @@ class OpenAIAPIKeyService:
                 if not due_for_check(current, record, time.time(), AUTO_REFRESH_SECONDS):
                     counts["skipped"] += 1
                     continue
-                create_key = False
-                if current.get("deferred_key"):
+                if current.get("deferred_key") and (record.get("credit_benefit") or {}).get("status") != "active":
                     # A subscription may have ended or been renewed since login.
                     billing = recharge_automation.query_and_save(current["access_token"])
                     due = subscription_deadline(billing)
@@ -672,9 +736,9 @@ class OpenAIAPIKeyService:
                     if not record.get("auto_extract"):
                         counts["skipped"] += 1
                         continue
-                    create_key = not record.get("api_key")
                 counts["checked"] += 1
-                result = self.extract(current) if create_key else self.refresh(current)
+                result = (self.claim_subscription_credits(current) if current.get("deferred_key")
+                          else self.refresh(current))
                 counts["created"] += int(bool(result.get("created")))
                 account_events.publish()
             except OpenAIRateLimitError as exc:

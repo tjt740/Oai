@@ -45,6 +45,8 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/oai-browsers
+RUN /app/.venv/bin/python -m playwright install --with-deps chromium
 
 COPY main.py ./
 COPY VERSION ./

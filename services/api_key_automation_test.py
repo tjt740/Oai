@@ -59,7 +59,7 @@ class AutomaticBalanceTests(unittest.TestCase):
         self.accounts.get_account.return_value = self.row
         self.billing = self.enterContext(patch.object(keys.recharge_automation, "query_and_save", return_value=self.info))
         self.refresh = self.enterContext(patch.object(self.service, "refresh", return_value={"created": False}))
-        self.extract = self.enterContext(patch.object(self.service, "extract", return_value={"created": True}))
+        self.extract = self.enterContext(patch.object(self.service, "claim_subscription_credits", return_value={"created": True}))
         self.now = directory_timestamp("2026-01-08T00:00:00Z")
         self.clock = self.enterContext(patch.object(keys.time, "time", return_value=self.now))
 
@@ -93,9 +93,9 @@ class AutomaticBalanceTests(unittest.TestCase):
     def test_pre_deadline_query_does_not_delay_first_due_check(self):
         self.service._update(keys.account_identity(self.row), {"api_key": "saved", "last_checked_at": self.now - 1})
         self.assertEqual(self.tick()["checked"], 1)
-        self.extract.assert_not_called()
-        self.refresh.assert_called_once()
-        self.service._update(keys.account_identity(self.row), {"last_checked_at": self.now})
+        self.extract.assert_called_once()
+        self.refresh.assert_not_called()
+        self.service._update(keys.account_identity(self.row), {"last_checked_at": self.now, "credit_benefit": {"received": True}})
         self.assertEqual(self.tick(1)["checked"], 0)
 
     def test_invalid_expired_or_unverified_billing_never_authorizes(self):
@@ -109,6 +109,19 @@ class AutomaticBalanceTests(unittest.TestCase):
                 self.assertEqual(self.tick()["checked"], 0)
         self.extract.assert_not_called()
         self.refresh.assert_not_called()
+
+    def test_existing_key_with_missing_benefit_still_claims_after_seven_days(self):
+        self.service._update(keys.account_identity(self.row), {"api_key": "sk-existing", "last_checked_at": self.now})
+        self.assertEqual(self.tick()["checked"], 1)
+        self.extract.assert_called_once_with(self.row)
+
+    def test_pending_receipt_waits_then_checks_without_rechecking_payment(self):
+        self.service._update(keys.account_identity(self.row), {"api_key": "sk-existing", "credit_benefit": {
+            "status": "active", "received": False, "checked_at": self.now}})
+        self.assertEqual(self.tick(299)["checked"], 0)
+        self.assertEqual(self.tick(300)["checked"], 1)
+        self.billing.assert_not_called()
+        self.extract.assert_called_once_with(self.row)
 
     def test_removed_or_disabled_while_checking_does_not_create(self):
         self.accounts.get_account.side_effect = [self.row, None]
@@ -185,6 +198,7 @@ class DeferredLoginIntegrationTest(unittest.TestCase):
         platform = OpenAIAPIKeyService(directory, session_factory=lambda _: client)
         self.enterContext(patch.object(platform, "_onboard",
                                       side_effect=lambda s, a: (platform._record(a), "session", "org", "project")))
+        self.enterContext(patch("services.subscription_credits.activate", return_value={"status":"active"}))
         clock.return_value = due
         client.post.return_value.status_code = 201
         client.post.return_value.json.return_value = {"sensitive_id": "sk-fixture-invalid"}

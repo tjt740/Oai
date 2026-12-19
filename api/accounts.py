@@ -944,6 +944,17 @@ def create_router() -> APIRouter:
         except OpenAIBillingError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
+    @router.post("/api/accounts/subscription-credits/claim")
+    async def claim_subscription_credits(body: AccountAPIKeyRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        account = account_service.get_account(body.access_token.strip())
+        if not account:
+            raise HTTPException(status_code=404, detail={"error": "account not found"})
+        try:
+            return await run_in_threadpool(openai_api_key_service.claim_subscription_credits, account)
+        except OpenAIAPIKeyError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
     @router.post("/api/accounts/openai-api-key/extract")
     async def extract_openai_api_key(
             body: AccountAPIKeyRequest,

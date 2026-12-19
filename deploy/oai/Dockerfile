@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git libpq-dev g
 RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/oai-browsers
+RUN /app/.venv/bin/python -m playwright install --with-deps chromium
 COPY main.py VERSION CHANGELOG.md LICENSE GROK2API_LICENSE ./
 COPY api ./api
 COPY services ./services

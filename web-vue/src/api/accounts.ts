@@ -7,6 +7,8 @@ export type AccountBackendStatus = '正常' | '限流' | '异常' | '禁用'
 export type AccountStatusCategory = 'normal' | 'limited' | 'abnormal' | 'disabled'
 
 export interface OpenAIAPIKeySummary {
+  credit_benefit?: { status?: string; received?: boolean; amount_usd?: string; expires_at?: string; checked_at?: string; reason?: string } | null
+
   has_platform_credentials: boolean
   platform_connected_at?: string
   platform_error?: string
