@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from api import accounts
 from services.balance_refresh import BalanceRefresh
-from services.openai_api_key_service import OpenAIAPIKeyService, OpenAIAPIKeyError, account_identity
+from services.openai_api_key_service import OpenAIAPIKeyService, OpenAIAPIKeyError, OpenAIRateLimitError, account_identity
 
 
 class BalanceTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class BalanceTests(unittest.TestCase):
         self.assertIsNone(service.latest('other'))
 
     def test_concurrency_dedup_and_missing_credentials(self):
-        service = BalanceRefresh()
+        service = BalanceRefresh(workers=3)
         gate = threading.Event()
         started = threading.Event()
         count = 0
@@ -61,6 +61,32 @@ class BalanceTests(unittest.TestCase):
         service.start('test',rows,refresh,lambda row:{'has_platform_credentials':False},lambda row:row)
         self.assertEqual(self.wait_done(service)['failed'],10)
         refresh.assert_not_called()
+
+    def test_rate_limit_stops_remaining_upstream_requests(self):
+        service = BalanceRefresh()
+        rows = [{'email': f'account-{i}@example.invalid'} for i in range(5)]
+        refresh = Mock(side_effect=OpenAIRateLimitError('API 余额读取失败', 120))
+        service.start('test', rows, refresh, lambda row: {'has_platform_credentials': True}, lambda row: row)
+        done = self.wait_done(service)
+        self.assertEqual(refresh.call_count, 1)
+        self.assertEqual(done['processed'], 5)
+        self.assertEqual(done['failed'], 5)
+        self.assertEqual(len(done['errors']), 1)
+        self.assertIn('请求过于频繁', done['errors'][0]['error'])
+
+    def test_retry_after_blocks_new_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Mock()
+            service = OpenAIAPIKeyService(Path(tmp), session_factory=lambda account: session)
+            response = Mock(status_code=429, headers={'Retry-After': '120'}, text='limited')
+            error = service._request_error(response, 'API 余额读取失败')
+            self.assertIsInstance(error, OpenAIRateLimitError)
+            self.assertEqual(error.retry_after, 120)
+            self.assertGreater(service.rate_limit_remaining(), 0)
+            with self.assertRaises(OpenAIRateLimitError):
+                service.refresh({'email': 'limited@example.invalid'})
+            session.get.assert_not_called()
+            session.post.assert_not_called()
 
     def test_actual_request_zero_and_invalid_payload(self):
         with tempfile.TemporaryDirectory() as tmp:

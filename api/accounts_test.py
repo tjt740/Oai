@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 import api.accounts as accounts_api
 from api.accounts import _account_for_api
+from services.openai_api_key_service import OpenAIRateLimitError
 
 
 class AccountApiSerializationTest(unittest.TestCase):
@@ -134,6 +135,22 @@ class AutoExtractRequirementTest(unittest.TestCase):
         self.assertEqual(counts["created"], 1)
         extract.assert_called_once_with(self.account)
         refresh.assert_not_called()
+    def test_scheduler_stops_after_rate_limit(self) -> None:
+        rows = [self.account, {"email": "second@example.test", "access_token": "second-token"}]
+        with patch.object(
+            accounts_api.account_service, "list_accounts", return_value=rows
+        ), patch.object(
+            accounts_api.openai_api_key_service, "_record",
+            side_effect=[{"platform_refresh_token": "one"}, {"platform_refresh_token": "two"}]
+        ), patch.object(
+            accounts_api.openai_api_key_service, "refresh",
+            side_effect=OpenAIRateLimitError("API 余额读取失败", 120)
+        ) as refresh:
+            counts = accounts_api.openai_api_key_service.run_auto_once()
+
+        self.assertEqual(counts["checked"], 1)
+        self.assertEqual(counts["errors"], 1)
+        refresh.assert_called_once_with(self.account)
 
 
 class HeadlessReauthorizeTest(unittest.TestCase):

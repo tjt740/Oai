@@ -27,6 +27,8 @@ PLATFORM_CREDITS_URL = "https://api.openai.com/v1/dashboard/billing/credit_grant
 PLATFORM_USAGE_URL = "https://api.openai.com/v1/dashboard/billing/usage"
 PLATFORM_REDIRECT_URI = "https://platform.openai.com/auth/callback"
 AUTO_REFRESH_SECONDS = 6 * 60 * 60
+AUTO_ACCOUNT_DELAY_SECONDS = 1
+DEFAULT_RATE_LIMIT_SECONDS = 15 * 60
 
 
 def _now_iso() -> str:
@@ -152,6 +154,13 @@ class OpenAIAPIKeyError(RuntimeError):
     pass
 
 
+class OpenAIRateLimitError(OpenAIAPIKeyError):
+    def __init__(self, action: str, retry_after: int) -> None:
+        self.retry_after = max(1, int(retry_after))
+        minutes = max(1, math.ceil(self.retry_after / 60))
+        super().__init__(f"{action}：OpenAI 请求过于频繁，请约 {minutes} 分钟后再试")
+
+
 class OpenAIAPIKeyService:
     """Platform credentials and project API keys, isolated from ChatGPT tokens."""
 
@@ -167,6 +176,7 @@ class OpenAIAPIKeyService:
         self._account_locks: dict[str, threading.Lock] = {}
         self._scheduler: threading.Thread | None = None
         self._wake = threading.Event()
+        self._rate_limited_until = 0.0
         self._session_factory = session_factory or self._new_session
         self._data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -350,6 +360,26 @@ class OpenAIAPIKeyService:
                 return message[:300]
         return _clean(getattr(response, "text", ""))[:300] or f"HTTP {response.status_code}"
 
+    @staticmethod
+    def _retry_after(response: Any) -> int:
+        raw = _clean(getattr(response, "headers", {}).get("Retry-After"))
+        try:
+            return max(1, math.ceil(float(raw)))
+        except (TypeError, ValueError):
+            return DEFAULT_RATE_LIMIT_SECONDS
+
+    def rate_limit_remaining(self) -> int:
+        with self._lock:
+            return max(0, math.ceil(self._rate_limited_until - time.time()))
+
+    def _request_error(self, response: Any, action: str) -> OpenAIAPIKeyError:
+        if response.status_code == 429:
+            retry_after = self._retry_after(response)
+            with self._lock:
+                self._rate_limited_until = max(self._rate_limited_until, time.time() + retry_after)
+            return OpenAIRateLimitError(action, retry_after)
+        return OpenAIAPIKeyError(f"{action}：{self._response_error(response)}")
+
     def _refresh_platform(self, session: Any, account: dict[str, Any]) -> dict[str, Any]:
         identity = account_identity(account)
         record = self._record(account)
@@ -368,7 +398,7 @@ class OpenAIAPIKeyService:
             timeout=30,
         )
         if response.status_code != 200:
-            raise OpenAIAPIKeyError(f"Platform 登录态刷新失败：{self._response_error(response)}")
+            raise self._request_error(response, "Platform 登录态刷新失败")
         payload = self._response_json(response)
         access_token = _clean(payload.get("access_token"))
         if not access_token:
@@ -406,7 +436,7 @@ class OpenAIAPIKeyService:
             record = self._refresh_platform(session, account)
             response = call(_clean(record.get("platform_access_token")))
         if response.status_code != 200:
-            raise OpenAIAPIKeyError(f"Platform 会话建立失败：{self._response_error(response)}")
+            raise self._request_error(response, "Platform 会话建立失败")
         payload = self._response_json(response)
         user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
         session_data = user.get("session") if isinstance(user.get("session"), dict) else {}
@@ -455,7 +485,7 @@ class OpenAIAPIKeyService:
             timeout=30,
         )
         if response.status_code != 200:
-            raise OpenAIAPIKeyError(f"API 用量读取失败：{self._response_error(response)}")
+            raise self._request_error(response, "API 用量读取失败")
         payload = self._response_json(response)
         cents = payload.get("total_usage")
         if type(cents) not in (int, float) or not math.isfinite(cents) or cents < 0:
@@ -478,6 +508,9 @@ class OpenAIAPIKeyService:
         identity = account_identity(account)
         lock = self._account_lock(identity)
         with lock:
+            remaining = self.rate_limit_remaining()
+            if remaining:
+                raise OpenAIRateLimitError("OpenAI 请求限流", remaining)
             existing = self._record(account)
             if existing.get("api_key") or not create_key:
                 created_key = ""
@@ -499,7 +532,7 @@ class OpenAIAPIKeyService:
                         timeout=30,
                     )
                     if response.status_code not in {200, 201}:
-                        raise OpenAIAPIKeyError(f"创建 API Key 失败：{self._response_error(response)}")
+                        raise self._request_error(response, "创建 API Key 失败")
                     create_payload = self._response_json(response)
                     api_key = _find_api_key(create_payload)
                     if not api_key:
@@ -526,7 +559,7 @@ class OpenAIAPIKeyService:
                     timeout=30,
                 )
                 if response.status_code != 200:
-                    raise OpenAIAPIKeyError(f"API 余额读取失败：{self._response_error(response)}")
+                    raise self._request_error(response, "API 余额读取失败")
                 credits = self._response_json(response)
                 available = credits.get("total_available")
                 if type(available) not in (int, float) or not math.isfinite(available):
@@ -535,6 +568,8 @@ class OpenAIAPIKeyService:
                 usage_error = ""
                 try:
                     usage = self._month_usage(session, sensitive_id, organization_id)
+                except OpenAIRateLimitError:
+                    raise
                 except OpenAIAPIKeyError as exc:
                     usage_error = str(exc)
                 except Exception:
@@ -582,8 +617,12 @@ class OpenAIAPIKeyService:
     def run_auto_once(self) -> dict[str, int]:
         """Refresh real balances for authorized accounts; key creation remains opt-in."""
         counts = {"checked": 0, "created": 0, "errors": 0, "skipped": 0}
+        accounts = account_service.list_accounts()
+        if self.rate_limit_remaining():
+            counts["skipped"] = len(accounts)
+            return counts
         now = time.time()
-        for account in account_service.list_accounts():
+        for account in accounts:
             record = self._record(account)
             has_credentials = any(
                 _clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")
@@ -605,9 +644,14 @@ class OpenAIAPIKeyService:
             try:
                 result = self.extract(account) if record.get("auto_extract") else self.refresh(account)
                 counts["created"] += int(bool(result.get("created")))
+            except OpenAIRateLimitError as exc:
+                counts["errors"] += 1
+                logger.error({"event": "openai_balance_auto_refresh_rate_limited", "account": account_identity(account), "error": str(exc)[:300]})
+                break
             except Exception as exc:
                 counts["errors"] += 1
                 logger.error({"event": "openai_balance_auto_refresh_failed", "account": account_identity(account), "error": str(exc)[:300]})
+            time.sleep(AUTO_ACCOUNT_DELAY_SECONDS)
         return counts
 
     def start_scheduler(self, stop_event: threading.Event) -> threading.Thread:
@@ -635,7 +679,9 @@ class OpenAIAPIKeyService:
         while not stop_event.is_set():
             self.run_auto_once()
             self._wake.clear()
-            deadline = time.monotonic() + 3600
+            remaining = self.rate_limit_remaining()
+            delay = min(3600, max(1, remaining)) if remaining else 3600
+            deadline = time.monotonic() + delay
             while not stop_event.is_set() and time.monotonic() < deadline:
                 if self._wake.wait(timeout=min(5, max(0.1, deadline - time.monotonic()))):
                     break
@@ -644,4 +690,4 @@ class OpenAIAPIKeyService:
 openai_api_key_service = OpenAIAPIKeyService()
 
 
-__all__ = ["OpenAIAPIKeyError", "OpenAIAPIKeyService", "account_identity", "openai_api_key_service"]
+__all__ = ["OpenAIAPIKeyError", "OpenAIRateLimitError", "OpenAIAPIKeyService", "account_identity", "openai_api_key_service"]

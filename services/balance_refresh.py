@@ -1,7 +1,7 @@
 """Read current balances in a bounded background job."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from time import time
 from uuid import uuid4
 
@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 
 class BalanceRefresh:
-    def __init__(self, workers=3):
+    def __init__(self, workers=1):
         self.workers = workers
         self.lock = Lock()
         self.task = None
@@ -41,25 +41,32 @@ class BalanceRefresh:
         return snapshot
 
     def _run(self, task, accounts, refresh, summary, resolve):
+        stopped = Event()
+
         def one(original):
             failure = ''
-            try:
-                account = resolve(original)
-                if account is None:
-                    raise ValueError('账号已删除')
-                if not summary(account).get('has_platform_credentials'):
-                    raise ValueError('缺少 Platform 授权，未能查询当前余额')
-                result = refresh(account)
-                if isinstance(result, dict) and result.get('warning'):
-                    from services.openai_api_key_service import OpenAIAPIKeyError
-                    raise OpenAIAPIKeyError(str(result['warning']))
-            except Exception as exc:
-                from services.openai_api_key_service import OpenAIAPIKeyError
-                failure = str(exc) if isinstance(exc, (ValueError, OpenAIAPIKeyError)) else '余额查询失败，请稍后重试'
+            if stopped.is_set():
+                failure = 'OpenAI 请求限流，本批后续账号已停止查询'
+            else:
+                try:
+                    account = resolve(original)
+                    if account is None:
+                        raise ValueError('账号已删除')
+                    if not summary(account).get('has_platform_credentials'):
+                        raise ValueError('缺少 Platform 授权，未能查询当前余额')
+                    result = refresh(account)
+                    if isinstance(result, dict) and result.get('warning'):
+                        from services.openai_api_key_service import OpenAIAPIKeyError
+                        raise OpenAIAPIKeyError(str(result['warning']))
+                except Exception as exc:
+                    from services.openai_api_key_service import OpenAIAPIKeyError, OpenAIRateLimitError
+                    if isinstance(exc, OpenAIRateLimitError):
+                        stopped.set()
+                    failure = str(exc) if isinstance(exc, (ValueError, OpenAIAPIKeyError)) else '余额查询失败，请稍后重试'
             with self.lock:
                 task['processed'] += 1
                 task['failed' if failure else 'success'] += 1
-                if failure:
+                if failure and failure != 'OpenAI 请求限流，本批后续账号已停止查询':
                     task['errors'].append({'email': original.get('email') or original.get('user_id') or '未知账号', 'error': failure})
                     task['errors'] = task['errors'][-20:]
         try:
