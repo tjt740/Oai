@@ -41,6 +41,23 @@ class AccountOrderingTest(unittest.TestCase):
         self.assertEqual(self.names(sort_by="api_quota"), ["zero", "large", "small", "unknown", "equal"])
         self.assertEqual(self.names(sort_by="api_used"), ["zero", "small", "large", "unknown", "equal"])
 
+    def test_overview_filters_include_partial_records_before_pagination(self):
+        self.records["email:equal@example.test"]["api_key"] = "fixture"
+        self.assertEqual(self.names(api_missing="key"), ["unknown", "zero", "small", "large"])
+        self.assertEqual(self.names(api_missing="balance"), ["unknown"])
+        self.assertEqual(self.names(api_missing="total_granted"), ["unknown", "equal"])
+        self.assertEqual(self.names(api_missing="total_used", page_size=1, page=2), ["equal"])
+        self.assertEqual(self.client.get("/api/accounts", params={"api_missing": "other"}).status_code, 422)
+
+        filters = {"api_missing": "total_used", "emails": ["large@example.test", "equal@example.test"]}
+        for route in ("search", "profile-export", "key-export"):
+            with self.subTest(route=route):
+                body = {**filters, "scope": "filtered"} if route == "profile-export" else filters
+                result = self.client.post("/api/accounts/" + route, json=body)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual([row["email"] for row in result.json()["items"]], ["equal@example.test"])
+        self.assertEqual(self.client.post("/api/accounts/key-export", json={"api_missing": "key"}).json()["items"], [])
+
     def test_sort_after_filter_before_pagination_uses_one_saved_snapshot(self):
         self.rows[2]["group_id"] = "other"
         with patch.object(directory.openai_api_key_service, "refresh") as refresh:

@@ -206,7 +206,7 @@
 
         <div
           class="relative h-full overflow-y-auto overflow-x-hidden bg-card"
-          :class="isImmersivePage ? 'p-0' : 'px-4 pb-10 pt-6 lg:px-10 lg:pt-10'"
+          :class="isImmersivePage ? 'p-0' : route.name === 'overview' ? 'px-4 py-4 lg:px-10 lg:pt-6' : 'px-4 pb-10 pt-6 lg:px-10 lg:pt-10'"
         >
           <RouterView v-slot="{ Component, route: currentRoute }">
             <Suspense :timeout="120">

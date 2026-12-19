@@ -7,7 +7,9 @@
     <td v-for="column in columns" :key="column.key" :data-column-key="column.key">
       <div v-if="column.key === 'email'" class="ac-identity">
         <div class="min-w-0">
-          <span class="ac-name" :title="accountPrimaryText(item)">{{ accountPrimaryText(item) }}</span>
+          <button v-if="item.email" type="button" class="ac-name ac-email" :title="'点击复制邮箱：' + item.email"
+            @click.stop="emit('copy', item.email, '邮箱')">{{ item.email }}</button>
+          <span v-else class="ac-name" :title="accountPrimaryText(item)">{{ accountPrimaryText(item) }}</span>
           <button v-if="item.user_id && item.email" class="ac-id" title="复制用户 ID"
             @click.stop="emit('copy', item.user_id, '用户 ID')">{{ item.user_id }}</button>
         </div>
@@ -15,6 +17,7 @@
           @click.stop="emit('copy', item.email, '邮箱')"><AccountIcon name="copy" :size="14" /></button>
       </div>
       <AccountTag v-else-if="column.key === 'status' || column.key === 'type'" :kind="column.key" :item="item" />
+      <AccountClaimTag v-else-if="column.key === 'claim_status'" :item="item" />
       <button v-else-if="column.key === 'group'" class="ac-group" :title="'筛选账号组 · ' + group"
         @click.stop="emit('filter', item.group_id || '__ungrouped__')">
         <AccountIcon v-if="item.group_id" name="folder" :size="14" /><span class="truncate">{{ group }}</span>
@@ -25,6 +28,7 @@
         @copy="forwardCopy" />
       <button v-else-if="column.key === 'token'" class="ac-mono truncate max-w-full" title="复制 Token"
         @click.stop="emit('copy-token', item)">{{ accountTokenPreview(item) }}</button>
+      <span v-else-if="column.key === 'claim_countdown' && item.claim_status === 'claimed'" class="text-muted-foreground">已领取</span>
       <button v-else-if="column.key === 'claim_countdown'" v-countdown="deadline"
         type="button" class="ac-countdown" :disabled="deadline === null"
         :title="deadline === null ? '未核验' : '点击复制剩余倒计时'"
@@ -58,6 +62,7 @@ import type { Account } from '@/api/accounts'
 import AccountNetwork from './AccountNetwork.vue'
 import AccountCopyCell from './AccountCopyCell.vue'
 import AccountIcon from './AccountIcon.vue'
+import AccountClaimTag from './AccountClaimTag.vue'
 import AccountTag from './AccountTag.vue'
 import AccountApiField from './AccountApiField.vue'
 import { isApiColumn, type AccountColumnDefinition, type AccountColumnKey } from './accountColumns'

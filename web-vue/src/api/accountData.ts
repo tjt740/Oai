@@ -20,6 +20,8 @@ export interface ProfileRow {
   has_refresh_token: boolean
 }
 
+export type ExportProfile = Pick<ProfileRow, 'email' | 'account_id' | 'user_id' | 'type'>
+
 export interface ProfileDetail extends ProfileRow {
   source_type: string
   updated_at: string

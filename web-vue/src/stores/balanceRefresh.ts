@@ -33,7 +33,7 @@ export const useBalanceRefreshStore = defineStore('balance-refresh', () => {
     if (completed && next) {
       const toast = useToast()
       const message = `成功 ${next.success} 个，失败 ${next.failed} 个`
-      if (next.failed) toast.warning(message + '，失败项保留上次记录', '余额刷新完成', 6000)
+      if (next.failed) toast.warning(message + '，可展开查看失败记录', '余额刷新完成', 6000)
       else toast.success(message, '余额刷新完成', 6000)
     }
   }
@@ -59,14 +59,17 @@ export const useBalanceRefreshStore = defineStore('balance-refresh', () => {
     })()
     return polling
   }
-  async function start() {
+  async function start(scope: 'all' | 'missing' = 'all') {
     if (busy.value || rows.value.size) return
     submitting.value = true
     const token = getAuthToken(), version = generation
     try {
       if (polling) await polling
       clearTimeout(timer)
-      const next = await apiClient.post<never, BalanceTask>('/api/accounts/balances/refresh', undefined, { timeout: 20000 })
+      const next = await apiClient.post<never, BalanceTask>('/api/accounts/balances/refresh', undefined, {
+        timeout: 20000,
+        params: scope === 'missing' ? { missing_only: true } : undefined,
+      })
       if (version === generation && token === getAuthToken()) {
         apply(next)
         timer = setTimeout(() => void sync(), 300)

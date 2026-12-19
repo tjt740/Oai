@@ -1,7 +1,8 @@
 export const ACCOUNT_COLUMN_DEFINITIONS = [
-  { key: 'email', label: '账号', width: 180 },
-  { key: 'status', label: '状态', width: 76 },
-  { key: 'type', label: '套餐', width: 80 },
+  { key: 'email', label: '账号', width: 230 },
+  { key: 'status', label: '状态', width: 66 },
+  { key: 'type', label: '套餐', width: 68 },
+  { key: 'claim_status', label: '领取状态', width: 92 },
   { key: 'api_key', label: 'API Key', width: 172 },
   { key: 'api_balance', label: 'API 余额', width: 136 },
   { key: 'api_quota', label: 'API 总额度', width: 112 },
@@ -27,7 +28,7 @@ export function isApiColumn(key: AccountColumnKey): key is ApiColumnKey {
   return API_COLUMNS.some(field => field === key)
 }
 export const DEFAULT_VISIBLE_COLUMNS: AccountColumnKey[] = [
-  'email', 'status', 'type', ...API_COLUMNS, ...BILLING_COLUMNS, 'login_network', 'group', 'created_at',
+  'email', 'status', 'type', 'claim_status', ...API_COLUMNS, ...BILLING_COLUMNS, 'created_at',
 ]
 
 export const ACCOUNT_COLUMN_MAP = Object.fromEntries(
@@ -43,5 +44,26 @@ export function normalizeAccountColumnOrder(value: unknown): AccountColumnKey[] 
   const validKeys = stored.filter((key): key is AccountColumnKey => (
     typeof key === 'string' && DEFAULT_ACCOUNT_COLUMN_ORDER.includes(key as AccountColumnKey)
   ))
+  if (validKeys.length && !validKeys.includes('claim_status')) {
+    const anchor = validKeys.includes('type') ? 'type' : 'status'
+    validKeys.splice(validKeys.indexOf(anchor) + 1, 0, 'claim_status')
+  }
   return [...new Set<AccountColumnKey>(['email', ...validKeys, ...DEFAULT_ACCOUNT_COLUMN_ORDER])]
+}
+
+export function accountVisibleColumns(layout: unknown, saved: unknown): AccountColumnKey[] {
+  if (!Array.isArray(saved)) return [...DEFAULT_VISIBLE_COLUMNS]
+  const visible = new Set(saved)
+  const priorOrder = Array.isArray(layout) ? layout : []
+  if (!priorOrder.includes('claim_status')) {
+    const previousDefaults = ['email', 'status', 'type', ...API_COLUMNS, ...BILLING_COLUMNS, 'login_network', 'group', 'created_at']
+    if (previousDefaults.length === visible.size && previousDefaults.every(key => visible.has(key))) {
+      return [...DEFAULT_VISIBLE_COLUMNS]
+    }
+    visible.add('claim_status')
+  }
+  for (const key of BILLING_COLUMNS) {
+    if (!priorOrder.includes(key)) visible.add(key)
+  }
+  return normalizeAccountColumnOrder(layout).filter(key => key === 'email' || visible.has(key))
 }

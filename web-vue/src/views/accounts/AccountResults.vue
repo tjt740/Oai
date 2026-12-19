@@ -51,13 +51,18 @@
           <div class="ac-identity" :title="accountPrimaryText(item)">
             <AccountAvatar :text="accountPrimaryText(item)" />
             <span class="min-w-0 flex-1">
-              <span class="ac-name">{{ accountPrimaryText(item) }}</span>
+              <button v-if="item.email" type="button" class="ac-name ac-email" :title="'点击复制邮箱：' + item.email"
+                @click.stop="copy(item.email, '邮箱')">{{ item.email }}</button>
+              <span v-else class="ac-name">{{ accountPrimaryText(item) }}</span>
               <span class="ac-subtitle">{{ accountTypeText(item) }} · {{ groupLabel(item.group_id) }}</span>
               <span class="ac-split-credit">{{ openAIAPIKeyPreviewText(item) }} ·
                 <span :class="{ 'ac-balance': item.openai_api_key?.balance != null }">{{ openAIAPIKeyBalanceText(item) }}</span>
               </span>
             </span>
-            <AccountTag :item="item" kind="status" />
+            <div class="ac-split-tags">
+              <AccountTag :item="item" kind="status" />
+              <AccountClaimTag :item="item" />
+            </div>
           </div>
           <button class="ac-details" aria-label="查看详情" :aria-current="inline && index === activeIndex"
             @click="inspect(item)" @keydown.up.prevent="focusRow(index - 1)" @keydown.down.prevent="focusRow(index + 1)">详情</button>
@@ -117,9 +122,10 @@ import AccountGridCard from './AccountGridCard.vue'
 import AccountIcon from './AccountIcon.vue'
 import AccountTableRow from './AccountTableRow.vue'
 import { provideClaimClock } from './useClaimClock'
+import AccountClaimTag from './AccountClaimTag.vue'
 import AccountTag from './AccountTag.vue'
 import {
-  ACCOUNT_COLUMN_MAP, BILLING_COLUMNS, DEFAULT_VISIBLE_COLUMNS, normalizeAccountColumnOrder,
+  ACCOUNT_COLUMN_MAP, accountVisibleColumns, normalizeAccountColumnOrder,
   type AccountColumnKey, type AccountColumnDefinition,
 } from './accountColumns'
 import type { AccountsViewMode } from './accountPageLifecycleRuntime'
@@ -224,15 +230,7 @@ watch(inline, () => { opened.value = false })
 const oldLayout = getJsonPreference<unknown>(preferenceKeys.accountsColumnOrder, null)
 const order = ref(normalizeAccountColumnOrder(oldLayout))
 const stored = getJsonPreference<unknown>(preferenceKeys.accountsVisibleColumns, null)
-// Older saved layouts do not yet have preferences for newer columns.
-if (Array.isArray(stored) && Array.isArray(oldLayout)) {
-  for (const key of ['login_network', ...BILLING_COLUMNS] as AccountColumnKey[]) {
-    if (!oldLayout.includes(key)) stored.push(key)
-  }
-}
-const visible = ref(Array.isArray(stored)
-  ? order.value.filter(key => key === 'email' || stored.includes(key))
-  : [...DEFAULT_VISIBLE_COLUMNS])
+const visible = ref(accountVisibleColumns(oldLayout, stored))
 const visibleKeys = computed(() => order.value.filter(key => visible.value.includes(key)))
 const columns = computed(() => visibleKeys.value.map(key => ACCOUNT_COLUMN_MAP[key]))
 const headers = computed(() => columns.value.map(column => {
@@ -246,14 +244,19 @@ const headers = computed(() => columns.value.map(column => {
   }
 }))
 const actionWidth = computed(() => width.value < 422 ? 64 : 118)
-const tableMinWidth = computed(() => 46 + actionWidth.value + columns.value.reduce((sum, column) => sum + column.width, 0))
+const flexibleColumns = computed(() => columns.value.filter(c => !['type', 'status', 'claim_status'].includes(c.key)))
+function baseWidth(column: AccountColumnDefinition) {
+  if (column.key !== 'email' || width.value >= 510) return column.width
+  // Leave space for the status badge next to the pinned actions on phones.
+  return Math.min(column.width, Math.max(165, width.value - actionWidth.value - 46 - ACCOUNT_COLUMN_MAP.status.width - 2))
+}
+const tableMinWidth = computed(() => 46 + actionWidth.value + columns.value.reduce((sum, column) => sum + baseWidth(column), 0))
 
 function columnWidth(column: AccountColumnDefinition) {
   if (columns.value.length === 1) return undefined
-  // Keep the account column compact even in a maximised window.
   const extra = Math.max(0, width.value - tableMinWidth.value - 2)
-  const share = column.key === 'email' ? 0 : extra / Math.max(1, columns.value.length - 1)
-  return (column.width + share) + 'px'
+  const share = flexibleColumns.value.includes(column) ? extra / flexibleColumns.value.length : 0
+  return (baseWidth(column) + share) + 'px'
 }
 
 function saveColumns(next: AccountColumnKey[], shown: AccountColumnKey[]) {

@@ -1,4 +1,4 @@
-import type { ProfileQuery, ProfileRow } from '@/api/accountData'
+import type { ExportProfile, ProfileQuery, ProfileRow } from '@/api/accountData'
 
 export const statusOptions = [
   { label: '全部状态', value: 'all' },
@@ -39,8 +39,10 @@ export function displayName(row: ProfileRow) {
   return row.email || row.username || row.user_id || row.account_id || '未记录邮箱'
 }
 
-export function profileLine(row: ProfileRow, format: string) {
-  const fields = format === 'email' ? [row.email] : format === 'auth'
+export function profileLine(row: ExportProfile, format: 'profile'): string
+export function profileLine(row: ProfileRow, format: string): string
+export function profileLine(row: ExportProfile | ProfileRow, format: string) {
+  const fields = format === 'email' ? [row.email] : format === 'auth' && 'has_password' in row
     ? [row.email, row.has_password ? '••••••••' : '', row.client_id, row.has_refresh_token ? '••••••••' : '']
     : [row.email, row.account_id, row.user_id, row.type]
   return fields.map(field => field.replace(/[\r\n\t]/g, '')).join('----')

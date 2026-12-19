@@ -19,6 +19,8 @@ class OverviewTests(unittest.TestCase):
         result = build_overview([], {}, NOW)
         self.assertEqual(result["plans"], [])
         self.assertEqual(result["totals"]["amounts"], {})
+        self.assertEqual(result["incomplete"], 0)
+        self.assertEqual(result["missing"], {"balance": 0, "total_used": 0, "total_granted": 0})
         self.assertEqual(len(result["days"]), 30)
         self.assertEqual(result["days"][0], {"date": "2026-11-19", "count": 0})
 
@@ -48,6 +50,8 @@ class OverviewTests(unittest.TestCase):
             totals["amounts"]["USD"], {"balance": Decimal("0.3"), "total_used": 0, "total_granted": 10.5}
         )
         self.assertEqual(totals["amounts"]["EUR"], {"balance": 0})
+        self.assertEqual(result["missing"], {"balance": 2, "total_granted": 4, "total_used": 4})
+        self.assertEqual(result["incomplete"], 5)
         self.assertEqual(result["plans"][-1]["amounts"], {})
         self.assertEqual(totals["last_created"], "2026-12-18 00:00:00")
         self.assertEqual(totals["last_checked"], "2026-12-17 20:00:00")

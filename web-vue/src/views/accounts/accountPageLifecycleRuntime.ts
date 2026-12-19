@@ -1,6 +1,6 @@
 import { watch, type Ref } from 'vue'
 
-import type { AccountSort } from '@/api/accounts'
+import type { AccountListParams } from '@/api/accounts'
 import { connectAccountEvents } from '@/api/accountEvents'
 import { usePageDebouncedAction } from '@/composables/usePageQuery'
 import type { PageRuntime } from '@/composables/usePageRuntime'
@@ -17,10 +17,7 @@ type AccountPageLifecycleRuntimeOptions = {
   viewMode: Ref<AccountsViewMode>
   pageSize: Ref<number>
   currentPage: Ref<number>
-  keyword: Ref<string>
-  statusFilter: Ref<string>
-  groupFilter: Ref<string>
-  sort: Ref<AccountSort | null>
+  filters: Ref<AccountListParams>
   pageSizeDefault: number
   maxPageSize: number
   reloadTimerKey: string
@@ -105,8 +102,8 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
   }
 
   watch(
-    [options.keyword, options.statusFilter, options.groupFilter, options.sort],
-    ([keyword], [previousKeyword]) => {
+    options.filters,
+    (filters, previous) => {
       options.invalidateData()
       clearListReloadTimer()
       options.clearSelection()
@@ -114,7 +111,7 @@ export function useAccountPageLifecycleRuntime(options: AccountPageLifecycleRunt
         options.currentPage.value = 1
         return
       }
-      scheduleListReload(keyword === previousKeyword ? 0 : 200)
+      scheduleListReload(filters.keyword === previous.keyword ? 0 : 200)
     },
   )
 

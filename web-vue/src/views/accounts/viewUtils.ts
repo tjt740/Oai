@@ -261,6 +261,9 @@ export function accountRechargeTimestamp(item: Account): number | null {
 }
 
 export function accountClaimTimestamp(item: Account): number | null {
+  if (item.claim_available_at !== undefined) {
+    return item.claim_available_at === null ? null : item.claim_available_at * 1000
+  }
   const recharge = accountRechargeTimestamp(item)
   return recharge === null ? null : recharge + 7 * 24 * 60 * 60 * 1000
 }

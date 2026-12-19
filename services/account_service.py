@@ -752,6 +752,32 @@ class AccountService:
             items = [dict(item) for item in self._accounts.values()] if return_items else []
         return {"removed": removed, "items": items}
 
+    def set_claimed(self, profile_ids: list[str], claimed: bool, actor: str) -> int:
+        """Validate the entire selection before saving a single immutable snapshot."""
+        ids = set(profile_ids)
+        with self._lock:
+            targets = {key: row for key, row in self._accounts.items() if row["profile_id"] in ids}
+            if not ids or len(targets) != len(ids) or {row["profile_id"] for row in targets.values()} != ids:
+                raise ValueError("所选账号已变更，请刷新列表后重新选择")
+            stamp = datetime.now(timezone.utc).isoformat()
+            changes = {}
+            for key, row in targets.items():
+                if bool(row.get("claimed_at")) == claimed:
+                    continue
+                updated = dict(row)
+                if claimed:
+                    updated.update(claimed_at=stamp, claimed_by=actor)
+                else:
+                    updated.pop("claimed_at", None)
+                    updated.pop("claimed_by", None)
+                changes[key] = updated
+            if changes:
+                snapshot = {**self._accounts, **changes}
+                self.storage.save_accounts(list(snapshot.values()))
+                self._accounts = snapshot
+                account_events.publish()
+            return len(changes)
+
     def update_account(self, access_token: str, updates: dict, quiet: bool = False, *, retain: bool = False) -> dict | None:
         if not access_token:
             return None

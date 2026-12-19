@@ -10,14 +10,30 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 
+ClaimStatus = Literal["claimed", "unclaimed", "available", "unavailable"]
+CLAIM_WAIT_SECONDS = 7 * 24 * 60 * 60
+
 AccountSortField = Literal[
     "api_quota", "api_balance", "api_used", "created_at", "recharge_time",
     "claim_available_at", "claim_countdown", "last_checked_at", "credit_expiry", "key_expiry",
 ]
 _AMOUNT_FIELDS = {"api_quota": "total_granted", "api_balance": "balance", "api_used": "total_used"}
+API_AMOUNTS = tuple(_AMOUNT_FIELDS.values())
+MissingAPIField = Literal["key", "balance", "total_granted", "total_used"]
 
 
-def _timestamp(value: object) -> float | None:
+def has_api_value(summary: dict, field: str) -> bool:
+    if field == "key":
+        return bool(summary.get("has_key"))
+    value = summary.get(field)
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def missing_amounts(summary: dict) -> list[str]:
+    return [name for name in API_AMOUNTS if not has_api_value(summary, name)]
+
+
+def directory_timestamp(value: object) -> float | None:
     if type(value) in (int, float):
         if value <= 0 or not math.isfinite(value):
             return None
@@ -35,28 +51,42 @@ def _timestamp(value: object) -> float | None:
 
 def directory_sort_value(item: dict, summary: dict, field: AccountSortField) -> float | None:
     if field in _AMOUNT_FIELDS:
-        value = summary.get(_AMOUNT_FIELDS[field])
-        return value if type(value) in (int, float) and math.isfinite(value) else None
+        name = _AMOUNT_FIELDS[field]
+        return summary[name] if has_api_value(summary, name) else None
     if field == "created_at":
-        return _timestamp(item.get("created_at"))
+        return directory_timestamp(item.get("created_at"))
     if field == "last_checked_at":
-        return _timestamp(summary.get("last_checked_at"))
+        return directory_timestamp(summary.get("last_checked_at"))
     if field == "credit_expiry":
-        return _timestamp(summary.get("credit_expires_at"))
+        return directory_timestamp(summary.get("credit_expires_at"))
     if field == "key_expiry":
         if not summary.get("has_key"):
             return None
-        expiry = _timestamp(summary.get("key_expires_at"))
+        expiry = directory_timestamp(summary.get("key_expires_at"))
         return math.inf if expiry is None and summary.get("key_never_expires") else expiry
 
     # The claim deadline adds seven days to the last payment for every row.
     # Subtracting the same current time for the countdown also preserves order.
+    return latest_payment(item)
+
+
+def latest_payment(item: dict) -> float | None:
     info = item.get("recharge_info")
     if not isinstance(info, dict):
         return None
     payments = (info.get("latest_subscription"), info.get("latest_credit"))
-    times = (_timestamp(record.get("paid_at")) for record in payments if isinstance(record, dict))
+    times = (directory_timestamp(record.get("paid_at")) for record in payments if isinstance(record, dict))
     return max((stamp for stamp in times if stamp is not None), default=None)
+
+
+def claim_state(item: dict, now: float) -> tuple[ClaimStatus, float | None]:
+    paid = latest_payment(item)
+    deadline = paid + CLAIM_WAIT_SECONDS if paid is not None else None
+    if item.get("claimed_at"):
+        return "claimed", deadline
+    if deadline is None:
+        return "unclaimed", None
+    return ("available" if now >= deadline else "unavailable"), deadline
 
 
 def login_ip(value: object) -> str:

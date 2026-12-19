@@ -48,31 +48,44 @@
     </section>
 
     <div v-else-if="!loginBusy" class="login-workspace">
-      <PagePanel class="workspace-section account-section">
+      <section class="account-section">
         <div class="section-heading">
-          <div>
-            <h2>粘贴账号</h2>
-          </div>
-          <span>{{ parsed.accounts.length ? `已识别 ${parsed.accounts.length} 个` : '每行一个，最多 500 个' }}</span>
+          <h2><label for="batch-login-input">粘贴账号</label></h2>
+          <span>{{ parsed.accounts.length ? `已识别 ${parsed.accounts.length} / 500 个` : '每行一个，最多 500 个' }}</span>
+          <button type="button" class="desktop-format-toggle" aria-controls="format-examples"
+            :aria-expanded="formatOpen" @click="formatOpen = !formatOpen">{{ formatOpen ? '收起格式说明' : '显示格式说明' }}</button>
         </div>
-        <textarea id="batch-login-input" ref="batchInput" v-model="input" spellcheck="false" autocomplete="off"
-          autocapitalize="off" class="batch-textarea" :disabled="loginBusy"
-          placeholder="user@example.com----密码" aria-label="账号信息" />
-        <details class="format-help">
-          <summary>支持的账号格式</summary>
-          <p>支持密码、TOTP、收码 API、Hotmail 自动收码和代理。字段可用 ----、竖线、Tab、冒号或逗号分隔，也可以粘贴 JSON 数组。</p>
-          <p>Hotmail：邮箱----密码----client_id----refresh_token（密码可留空，收码凭据必须完整）</p>
-        </details>
+        <div class="input-grid" :class="{ 'format-hidden': !formatOpen }">
+          <textarea id="batch-login-input" ref="batchInput" v-model="input" spellcheck="false" autocomplete="off"
+            autocapitalize="off" class="batch-textarea" :disabled="loginBusy" aria-describedby="credential-note"
+            :aria-invalid="!!parsed.errors.length" placeholder="user@example.com----密码" aria-label="账号信息" />
+          <aside class="format-help" aria-label="支持的账号格式">
+            <h3>支持的账号格式</h3>
+            <button type="button" class="format-toggle" aria-controls="format-examples"
+              :aria-expanded="formatOpen" @click="formatOpen = !formatOpen">
+              支持的账号格式 <AccountIcon :name="formatOpen ? 'up' : 'down'" />
+            </button>
+            <div v-show="formatOpen" id="format-examples">
+              <dl>
+                <div><dt>账号密码</dt><dd><code>邮箱----密码</code></dd></div>
+                <div><dt>Hotmail 自动收码</dt><dd><code>邮箱----密码----<wbr>client_id----<wbr>refresh_token</code></dd>
+                  <dd>密码可留空，后两项须同时提供。</dd>
+                </div>
+              </dl>
+              <p>也支持 TOTP、收码 API、代理和 JSON 数组。</p>
+              <p>分隔符可用 <code>----</code>、<code>|</code>、Tab、逗号或空格。没有链接时也可用冒号。</p>
+            </div>
+          </aside>
+        </div>
+        <p id="credential-note"><AccountIcon name="eye" :size="16" />账号原文和单独代理明文显示。统一代理仅在移开焦点后隐藏用户名和密码。</p>
         <ul v-if="parsed.errors.length" class="input-errors" role="alert">
           <li v-for="message in parsed.errors" :key="message">{{ message }}</li>
         </ul>
-      </PagePanel>
+      </section>
 
-      <PagePanel class="workspace-section settings-section">
+      <section class="settings-section">
         <div class="section-heading">
-          <div>
-            <h2>登录设置</h2>
-          </div>
+          <h2>登录设置</h2>
         </div>
         <div class="settings-grid">
           <label class="proxy-setting">
@@ -86,25 +99,30 @@
           </label>
           <label class="concurrency-setting">
             <span class="field-label">并发数
-              <details class="concurrency-help">
+              <details class="field-help">
                 <summary aria-label="查看并发数说明" title="并发数说明">?</summary>
-                <p>表示同时登录的账号数量。比如 500 个账号、并发 5，会分 100 批处理；数值越大通常越快，但更占网络资源，也更容易触发上游限制。不确定时保持默认 5。</p>
+                <p>同时处理的账号数量，范围为 1 至 30，默认 5。</p>
               </details>
             </span>
             <input v-model.number="concurrency" type="number" min="1" max="30" class="batch-input"
               aria-label="并发数" :disabled="loginBusy">
           </label>
           <label class="duplicate-setting">
-            <span class="field-label">已有账号</span>
+            <span class="field-label">已有账号
+              <details class="field-help">
+                <summary aria-label="查看重复账号处理说明">?</summary>
+                <p>此选项只用于补充导入尚未保存的结果。服务端会逐条保存登录结果，选择跳过仍可能更新已有账号。</p>
+              </details>
+            </span>
             <select v-model="duplicateMode" class="batch-input" aria-label="重复账号处理方式">
               <option value="skip">跳过</option>
               <option value="overwrite">覆盖</option>
             </select>
           </label>
         </div>
-      </PagePanel>
+      </section>
 
-      <details v-if="parsed.accounts.length" class="workspace-section proxy-section">
+      <details v-if="parsed.accounts.length" class="proxy-section">
         <summary>
           <span><b>单独代理</b><small>留空则跟随统一代理</small></span>
           <span class="account-count">{{ parsed.accounts.length }} 个账号</span>
@@ -138,13 +156,21 @@
         </ul>
       </details>
 
-      <div class="workspace-section submit-section">
+      <section class="privacy">
+        <h2>凭证保存与清理</h2>
+        <p>关闭抽屉会保留草稿。刷新页面或点击「继续录入」可清空本页账号和单独代理。开始时，浏览器只记住不含用户名和密码的有效统一代理地址。</p>
+        <p>提交的原文和代理暂存在服务端内存中，任务完成满 1 小时后，在下次查询或创建任务时清理。</p>
+        <p>账号、会话凭证、完整代理（可能含密码）及失败记录另行保存，不随任务清理。</p>
+      </section>
+      <div class="submit-section">
         <div>
-          <strong>开始登录并自动导入</strong>
-          <p>完成后到账号管理查看账号、API Key 和余额。</p>
+          <strong id="start-status" role="status" :class="{ warning: disabledReason && input.trim() }">
+            {{ disabledReason || `已识别 ${parsed.accounts.length} 个账号，可以开始登录` }}
+          </strong>
+          <p>登录结果会自动保存到账号管理。</p>
         </div>
-        <Button size="lg" :disabled="loginBusy || importBusy || !parsed.accounts.length || !!parsed.errors.length"
-          @click="startLogin">开始登录</Button>
+        <button type="button" class="start-button" :disabled="!!disabledReason" aria-describedby="start-status"
+          :title="disabledReason || undefined" @click="startLogin">开始登录</button>
       </div>
     </div>
   </div>
@@ -153,7 +179,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, toRefs, watch } from 'vue'
 import { Button } from 'nanocat-ui'
-import PagePanel from '@/components/ai/PagePanel.vue'
+import AccountIcon from './accounts/AccountIcon.vue'
 import { storeToRefs } from 'pinia'
 import { useBatchLoginStore, type LoginResult } from '@/stores/batchLogin'
 import { accountsApi } from '@/api/accounts'
@@ -185,6 +211,7 @@ const { input, proxy, concurrency, accountProxyOverrides, accountProxyDrafts, ac
 const { task, busy: loginBusy, importBusy, results, syncError, now } = storeToRefs(loginTask)
 const duplicateMode = ref<'skip' | 'overwrite'>('overwrite')
 const batchInput = ref<HTMLTextAreaElement>()
+const formatOpen = ref(window.matchMedia('(min-width: 801px)').matches)
 
 const taskPercent = computed(() => Math.min(100, Math.floor((task.value?.completed || 0) / (task.value?.total || 1) * 100)))
 const taskElapsed = computed(() => {
@@ -344,6 +371,15 @@ function resultImportKey(item: LoginResult) {
 const pendingImports = computed(() => results.value.filter(item => !item.imported
   && (item.ok ? Boolean(item.access_token) : Boolean(item.email.trim()))))
 const hasUnsavedProxyChanges = computed(() => parsed.value.accounts.some((account, index) => accountProxyChanged(index, account)))
+const disabledReason = computed(() => {
+  if (loginBusy.value) return '正在处理上一批账号'
+  if (importBusy.value) return '正在导入账号，请稍候'
+  if (parsed.value.errors.length) return `请先修正上方 ${parsed.value.errors.length} 处账号格式错误`
+  if (!parsed.value.accounts.length) return '请先粘贴至少一个账号'
+  if (hasUnsavedProxyChanges.value) return '请先保存单独代理的修改'
+  if (parsed.value.accounts.length > 500) return '单次最多 500 个账号，请减少账号数量'
+  return ''
+})
 const hasAccountProxyInput = computed(() => parsed.value.accounts.some((account, index) => (
   Boolean(account.proxy.trim() || accountProxyDraft(index, account).trim())
 )))
@@ -522,75 +558,117 @@ async function importAccounts(items: LoginResult[]) {
 </script>
 
 <style scoped>
-.batch-login { --accent: #128b75; color: hsl(var(--foreground)); }
+.batch-login {
+  --accent: #107863;
+  --secondary-text: color-mix(in srgb, hsl(var(--muted-foreground)) 70%, hsl(var(--foreground)));
+  height: 100%;
+  color: hsl(var(--foreground));
+}
+html[data-theme="dark"] .batch-login { --accent: #71d9be; }
 .creating-status { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 180px; color: hsl(var(--muted-foreground)); font-size: 14px; }
 .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.login-workspace { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
-.workspace-section { min-width: 0; }
-.account-section, .settings-section, .proxy-section, .submit-section { grid-column: 1 / -1; }
-.account-section, .settings-section { padding: 18px; }
-.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
-.section-heading > div { display: flex; align-items: center; gap: 9px; }
-.section-heading h2 { margin: 0; font-size: 14px; font-weight: 650; }
-.section-heading > span { color: hsl(var(--muted-foreground)); font-size: 12px; }
-.batch-textarea, .batch-input { width: 100%; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--background)); color: hsl(var(--foreground)); font-size: 13px; outline: none; transition: border-color 150ms ease-out, box-shadow 150ms ease-out; }
-.batch-textarea { display: block; min-height: 150px; resize: vertical; padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; line-height: 1.75; }
-.batch-input { display: block; min-height: 40px; padding: 8px 11px; }
+.login-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(16px, 2.6dvh, 28px);
+  max-width: 980px;
+  min-height: 100%;
+  margin-inline: auto;
+  padding-top: clamp(18px, 3dvh, 32px);
+  font-size: 14px;
+}
+.account-section { flex: 1; display: flex; flex-direction: column; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.login-workspace h2 { font-size: 16px; font-weight: 650; }
+.section-heading > span { margin-left: auto; color: var(--secondary-text); }
+.input-grid { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) minmax(340px, 38%); gap: 18px; }
+.batch-textarea, .batch-input { width: 100%; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--background)); color: hsl(var(--foreground)); font-size: 14px; outline: none; transition: border-color 150ms ease-out, box-shadow 150ms ease-out; }
+.batch-textarea { display: block; min-height: 200px; resize: vertical; padding: 14px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; line-height: 1.75; }
+.batch-input { display: block; min-height: 42px; min-width: 0; padding: 8px 11px; }
+select.batch-input { appearance: none; padding-right: 30px; cursor: pointer; }
+.duplicate-setting { position: relative; }
+.duplicate-setting::after { content: ''; position: absolute; right: 16px; bottom: 19px; width: 7px; height: 7px; border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(45deg); pointer-events: none; }
+.batch-textarea::placeholder, .batch-input::placeholder { color: hsl(var(--muted-foreground)); }
 .batch-textarea:focus-visible, .batch-input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(18 139 117 / .12); }
 .batch-textarea:disabled, .batch-input:disabled { cursor: not-allowed; opacity: .65; }
-.format-help { margin-top: 10px; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.7; }
-.format-help summary { width: fit-content; cursor: pointer; color: hsl(var(--foreground)); }
-.format-help p { margin: 5px 0 0; }
-.input-errors { margin-top: 10px; color: hsl(var(--destructive)); font-size: 12px; overflow-wrap: anywhere; }
-.settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) 100px 110px; gap: 12px; }
-.field-label { display: flex; align-items: center; gap: 6px; min-height: 20px; margin-bottom: 7px; font-size: 12px; font-weight: 600; }
-.field-label small { color: hsl(var(--muted-foreground)); font-size: 11px; font-weight: 400; }
+.format-help { padding: clamp(15px, 2dvh, 24px) 17px; background: hsl(var(--muted) / .52); border-radius: 9px; line-height: 1.6; }
+.format-toggle { display: none; }
+.format-help h3 { font-size: 15px; font-weight: 600; }
+.desktop-format-toggle { color: var(--accent); font-size: 14px; font-weight: 500; }
+@media (min-width: 801px) {
+  .format-hidden { grid-template-columns: minmax(0, 1fr); }
+  .format-hidden .format-help { display: none; }
+}
+.format-help dl > div { margin-block: clamp(10px, 2dvh, 24px); }
+.format-help dl { border-bottom: 1px solid hsl(var(--border)); margin-bottom: 12px; }
+.format-help dd { margin-top: 4px; }
+.format-help dt { font-weight: 550; }
+.format-help code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: hsl(var(--foreground)); font-size: 13px; overflow-wrap: anywhere; }
+.format-help dd, .format-help p, #credential-note { color: var(--secondary-text); font-size: 14px; }
+.format-help p + p { margin-top: 4px; }
+#credential-note { display: flex; align-items: baseline; gap: 6px; margin-top: 9px; line-height: 1.6; }
+#credential-note svg { align-self: flex-start; margin-top: 2px; }
+.input-errors { max-height: 110px; overflow-y: auto; margin-top: 10px; overflow-wrap: anywhere; }
+.input-errors, .warning { color: #b2422e; }
+html[data-theme="dark"] .input-errors, html[data-theme="dark"] .warning { color: #ffac97; }
+.settings-section { border-top: 1px solid hsl(var(--border)); padding-top: clamp(14px, 2.6dvh, 26px); }
+.settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) 120px 140px; gap: 16px; }
+.field-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 22px; margin-bottom: 7px; font-weight: 550; }
+.field-label small { color: var(--secondary-text); font-size: 13px; font-weight: 400; }
 .private-field-wrap { position: relative; display: block; min-width: 0; }
 .private-field:not(:focus):not(:placeholder-shown) { color: transparent; -webkit-text-fill-color: transparent; }
 .private-preview { position: absolute; inset-inline: 12px; top: 50%; overflow: hidden; transform: translateY(-50%); pointer-events: none; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .private-field:focus + .private-preview { display: none; }
-.concurrency-help { position: relative; }
-.concurrency-help summary { display: grid; width: 18px; height: 18px; cursor: pointer; list-style: none; place-items: center; border: 1px solid hsl(var(--border)); border-radius: 50%; color: hsl(var(--muted-foreground)); font-size: 11px; }
-.concurrency-help summary::-webkit-details-marker { display: none; }
-.concurrency-help p { position: absolute; z-index: 20; top: 24px; right: 0; width: 250px; padding: 10px 12px; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--card)); box-shadow: 0 12px 30px -18px rgb(16 24 40 / .45); color: hsl(var(--foreground)); font-size: 12px; font-weight: 400; line-height: 1.6; }
+.field-help { position: relative; }
+.field-help summary { display: grid; width: 18px; height: 18px; cursor: pointer; list-style: none; place-items: center; border: 1px solid hsl(var(--border)); border-radius: 50%; color: hsl(var(--muted-foreground)); font-size: 13px; }
+.field-help summary::-webkit-details-marker { display: none; }
+.field-help p { position: absolute; z-index: 20; bottom: 24px; right: 0; width: min(250px, 70vw); padding: 10px 12px; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--card)); box-shadow: 0 12px 30px -18px rgb(16 24 40 / .45); color: hsl(var(--foreground)); font-size: 12px; font-weight: 400; line-height: 1.6; }
 .proxy-section { overflow: visible; border: 1px solid hsl(var(--border)); border-radius: 12px; background: hsl(var(--card)); }
 .proxy-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; cursor: pointer; list-style: none; }
 .proxy-section > summary::-webkit-details-marker { display: none; }
 .proxy-section > summary > span:first-child { display: flex; align-items: baseline; gap: 9px; }
 .proxy-section > summary b { font-size: 13px; }
-.proxy-section > summary small, .account-count { color: hsl(var(--muted-foreground)); font-size: 11px; }
+.proxy-section > summary small, .account-count { color: hsl(var(--muted-foreground)); font-size: 13px; }
 .proxy-toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border-top: 1px solid hsl(var(--border)); background: hsl(var(--muted) / .2); }
 .account-proxy-list { max-height: 330px; overflow-y: auto; border-top: 1px solid hsl(var(--border)); }
 .account-proxy-list > li { display: grid; grid-template-columns: minmax(0, .85fr) minmax(280px, 1.15fr); align-items: center; gap: 16px; padding: 12px 14px; border-bottom: 1px solid hsl(var(--border)); }
 .account-proxy-list > li:last-child { border-bottom: 0; }
 .account-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.account-index { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 7px; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-family: ui-monospace, monospace; font-size: 10px; }
+.account-index { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 7px; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-family: ui-monospace, monospace; font-size: 12px; }
 .account-identity > div { min-width: 0; }
 .account-identity p { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 550; }
-.account-identity small { display: block; overflow: hidden; margin-top: 3px; color: hsl(var(--muted-foreground)); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.account-identity small { display: block; overflow: hidden; margin-top: 3px; color: hsl(var(--muted-foreground)); text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .account-proxy-editor > div { display: flex; align-items: center; gap: 7px; }
-.account-proxy-editor .batch-input { min-width: 0; font-size: 11px; }
+.account-proxy-editor .batch-input { min-width: 0; font-size: 13px; }
 .account-proxy-editor button { flex: none; min-height: 40px; }
-.account-proxy-editor > p { margin: 5px 0 0; color: hsl(var(--destructive)); font-size: 11px; }
-.submit-section { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; border: 1px solid rgb(18 139 117 / .2); border-radius: 12px; background: rgb(18 139 117 / .055); }
-.submit-section strong { font-size: 13px; }
-.submit-section p { margin: 4px 0 0; color: hsl(var(--muted-foreground)); font-size: 11px; }
-.submit-section button { flex: none; min-width: 120px; }
-
-/* C：去掉卡片边界，将进阶代理默认收起。 */
-.batch-login--c .login-workspace { max-width: 760px; margin-inline: auto; gap: 4px; }
-.batch-login--c .account-section, .batch-login--c .settings-section { padding: 18px 4px; border: 0; border-bottom: 1px solid hsl(var(--border)); border-radius: 0; background: transparent; box-shadow: none; }
-.batch-login--c .section-heading { margin-bottom: 10px; }
-.batch-login--c .account-section .batch-textarea { min-height: 190px; border-color: hsl(var(--border)); }
-.batch-login--c .settings-grid { grid-template-columns: minmax(0, 1fr) 90px 100px; }
-.batch-login--c .proxy-section { margin-top: 10px; border-style: dashed; background: transparent; }
-.batch-login--c .submit-section { margin-top: 14px; padding-inline: 4px; border: 0; background: transparent; }
-
+.account-proxy-editor > p { margin: 5px 0 0; color: hsl(var(--destructive)); font-size: 13px; }
+.privacy { color: var(--secondary-text); line-height: 1.65; font-size: 13px; }
+.privacy h2 { color: hsl(var(--foreground)); font-size: 14px; margin-bottom: 5px; font-weight: 600; }
+.privacy p + p { margin-top: 3px; }
+.submit-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-top: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
+  padding: 18px 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+}
+.submit-section strong { font-size: 15px; font-weight: 600; }
+.submit-section p { margin-top: 3px; color: var(--secondary-text); font-size: 13px; }
+.start-button { flex: none; min-width: 148px; padding: 12px 22px; font-size: 16px; font-weight: 600; border-radius: 9px; background: #107863; color: white; }
+.start-button:hover:enabled { background: #096451; }
+.start-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.start-button:disabled { background: hsl(var(--muted)); color: var(--secondary-text); box-shadow: inset 0 0 0 1px hsl(var(--border)); }
+.proxy-section { border-style: dashed; }
 .task-view { overflow: hidden; border: 1px solid hsl(var(--border)); border-radius: 14px; background: hsl(var(--card)); }
 .task-view__heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 24px; background: linear-gradient(120deg, rgb(18 139 117 / .09), transparent 70%); }
-.task-state { display: inline-flex; margin-bottom: 9px; padding: 3px 8px; border-radius: 999px; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-size: 11px; }
+.task-state { display: inline-flex; margin-bottom: 9px; padding: 3px 8px; border-radius: 999px; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-size: 13px; }
 .task-state[data-running="true"] { background: rgb(18 139 117 / .12); color: var(--accent); }
 .task-view__heading h2 { margin: 0; font-size: 19px; font-weight: 650; }
 .task-view__heading p { margin: 6px 0 0; color: hsl(var(--muted-foreground)); font-size: 12px; }
@@ -601,12 +679,12 @@ async function importAccounts(items: LoginResult[]) {
 .task-progress__labels span:last-child { color: hsl(var(--muted-foreground)); }
 .task-progress__track { overflow: hidden; height: 8px; border-radius: 999px; background: hsl(var(--muted)); }
 .task-progress__track span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
-.task-progress > p { margin: 10px 0 0; color: hsl(var(--muted-foreground)); font-size: 11px; }
+.task-progress > p { margin: 10px 0 0; color: hsl(var(--muted-foreground)); font-size: 13px; }
 .import-state { display: flex; align-items: center; gap: 12px; margin: 0 24px 22px; padding: 13px 14px; border: 1px solid hsl(var(--border)); border-radius: 10px; background: hsl(var(--muted) / .25); }
 .import-state__icon { display: grid; flex: none; width: 30px; height: 30px; place-items: center; border-radius: 50%; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-weight: 700; }
 .import-state > div { min-width: 0; flex: 1; }
 .import-state strong { font-size: 12px; }
-.import-state p { margin: 3px 0 0; color: hsl(var(--muted-foreground)); font-size: 11px; overflow-wrap: anywhere; }
+.import-state p { margin: 3px 0 0; color: hsl(var(--muted-foreground)); font-size: 13px; overflow-wrap: anywhere; }
 .import-state[data-state="done"] { border-color: rgb(18 139 117 / .22); background: rgb(18 139 117 / .055); }
 .import-state[data-state="done"] .import-state__icon { background: var(--accent); color: white; }
 .import-state[data-state="error"] { border-color: hsl(var(--destructive) / .25); }
@@ -620,15 +698,34 @@ async function importAccounts(items: LoginResult[]) {
 .batch-login--c .import-state { margin-inline: 0; }
 .batch-login--c .task-view__heading > strong { font-size: 48px; }
 
+@media (min-width: 801px) and (max-height: 850px) {
+  .login-workspace { gap: 13px; padding-top: 14px; }
+  .settings-section { padding-top: 12px; }
+  .section-heading { margin-bottom: 8px; }
+  .format-help { padding-block: 12px; }
+  .format-help dl > div { margin-block: 8px; }
+  .format-help dd { margin-top: 0; }
+  .submit-section { padding-block: 12px; }
+}
 @media (max-width: 800px) {
-  .account-proxy-list > li { grid-template-columns: 1fr; gap: 10px; }
+  .login-workspace { padding-top: 16px; gap: 16px; }
+  .input-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; flex: auto; }
+  .format-help { padding: 12px 14px; }
+  .desktop-format-toggle, .format-help h3 { display: none; }
+  .format-toggle { display: flex; width: 100%; justify-content: space-between; align-items: center; font-weight: 550; }
+  .settings-grid { grid-template-columns: minmax(0, 1fr) 100px 110px; gap: 12px; }
+  .account-proxy-list > li { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .account-proxy-editor { min-width: 0; }
 }
 @media (max-width: 560px) {
-  .settings-grid, .batch-login--c .settings-grid { grid-template-columns: 1fr 1fr; }
+  .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .concurrency-setting .field-help p { left: -40px; right: auto; }
+  .section-heading > span { font-size: 13px; }
+  .batch-input, .batch-textarea { font-size: 16px; }
+  .batch-textarea { min-height: 150px; }
+  .proxy-section > summary, .proxy-section > summary > span:first-child { flex-wrap: wrap; gap: 6px; }
   .proxy-setting { grid-column: 1 / -1; }
-  .field-label small { flex-basis: 100%; }
-  .account-section, .settings-section { padding: 14px; }
-  .submit-section { align-items: stretch; flex-direction: column; }
+  .submit-section { align-items: stretch; flex-direction: column; padding-block: 12px; gap: 8px; }
   .submit-section button { width: 100%; }
   .task-view__heading { padding: 18px; }
   .task-view__heading h2 { font-size: 16px; }
@@ -636,6 +733,7 @@ async function importAccounts(items: LoginResult[]) {
   .task-progress { padding: 18px; }
   .import-state { margin: 0 18px 18px; }
 }
+@media (max-height: 570px) { .submit-section { position: static; } }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none; }
   .task-progress__track span { transition: none; }

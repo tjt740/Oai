@@ -143,6 +143,29 @@ class BalanceRoutesTests(unittest.TestCase):
             self.assertEqual(start.call_args.args[1],targets)
             self.assertIn('no-store',response.headers['cache-control'])
 
+    def test_missing_only_rechecks_snapshot_and_never_creates_keys(self):
+        path = "/api/accounts/balances/refresh?missing_only=true"
+        self.assertEqual(self.client.post(path).status_code, 401)
+        rows = [{"user_id": str(i)} for i in range(4)]
+        complete = {"balance": 0, "total_used": 0, "total_granted": 0}
+        records = {
+            "user:0": {**complete, "has_key": False},
+            "user:1": {**complete, "total_used": None},
+            "user:2": {"has_key": True, "balance": 0},
+        }
+        with (
+            patch("api.accounts.require_admin", return_value={"id": "test"}),
+            patch.object(accounts.account_service, "list_accounts", return_value=rows),
+            patch.object(accounts.openai_api_key_service, "overview_records", return_value=records),
+            patch.object(accounts.balance_refresh, "start", return_value={"id": "job", "total": 3}) as start,
+        ):
+            self.assertEqual(self.client.post(path).status_code, 202)
+            self.assertEqual(start.call_args.args[1], rows[1:])
+            self.assertEqual(start.call_args.args[2], accounts.openai_api_key_service.refresh)
+            rows[:] = rows[:1]
+            self.assertEqual(self.client.post(path).status_code, 409)
+            start.assert_called_once()
+
     def test_single_row_queries_upstream_and_reports_failure(self):
         account={'email':'a@example.invalid'}
         with patch('api.accounts.require_admin'),patch.object(accounts.account_service,'get_account',return_value=account),patch.object(accounts.openai_api_key_service,'refresh',side_effect=OpenAIAPIKeyError('unavailable')) as query,patch.object(accounts.openai_api_key_service,'summary_for_account',return_value={'balance':7,'last_checked_at':'previous'}):

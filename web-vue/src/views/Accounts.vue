@@ -14,16 +14,19 @@
         </nav>
         <div class="ac-actions">
           <AccountBulkBar v-if="selectedCount && !listError" :selected-count="selectedCount"
-            :busy="batchBusy || loading" :busy-label="batchActionLabel"
+            :busy="batchBusy || loading || claimBusy" :busy-label="claimBusy ? '正在更新…' : batchActionLabel"
             :items="batchMenuItems" @select="handleBatchAction" @clear="clearSelection" />
+          <button type="button" class="ac-balance-refresh" :disabled="loading || !!listError || !accountListTotal || batchBusy"
+            @click="openExport">
+            <AccountIcon name="download" :size="15" />批量导出
+          </button>
           <button class="ac-balance-refresh" :disabled="balanceRefresh.busy || balanceRefresh.rows.size > 0 || !accountAllTotal"
             title="查询全部账号的实际 API 余额，不受搜索和分页限制" @click="balanceRefresh.start()">
             <AccountIcon name="refresh" :class="{ 'animate-spin': balanceRefresh.busy }" :size="15" />
             {{ balanceRefresh.busy ? '正在刷新余额…' : '刷新全部余额' }}
           </button>
           <AccountManageMenu :items="manageMenu" @select="manage"
-            :selected="pagedAccounts.filter(row => isSelected(row.id))"
-            :filters="{ keyword: keyword.trim(), status: statusFilter, group_id: groupFilter }"
+            :selected="selectedRows" :filters="filters"
             :copy-disabled="loading || !!listError || !pagedAccounts.length" />
           <FloatingActionMenu label="添加账号" trigger-class="ac-primary" :items="accountEntryItems"
             :disabled="importBusy" @select="handleAccountEntryAction" />
@@ -33,11 +36,18 @@
       <div class="ac-toolbar">
         <div class="ac-search">
           <AccountIcon name="search" :size="18" />
-          <input v-model="keyword" aria-label="搜索账号" placeholder="搜索邮箱、Key、IP 或状态"
-            title="支持邮箱、ID、Key、登录 IP、套餐、状态、账号组和来源，多个条件用空格分开" @keydown.esc="keyword = ''" />
+          <textarea v-model="keyword" aria-label="搜索账号" rows="2" spellcheck="false" autocapitalize="none"
+            placeholder="搜索邮箱、Key、IP 或状态；多个邮箱可用换行、空格或逗号分隔"
+            title="输入后自动查询；多个邮箱精确匹配，Shift+Enter 换行，可拖动右下角调整高度"
+            @keydown.enter="onSearchEnter" @keydown.esc="keyword = ''" />
           <button v-if="keyword" class="ac-icon" aria-label="清空搜索" @click="keyword = ''">
             <AccountIcon name="close" />
           </button>
+        </div>
+        <AccountDirectoryFilters ref="queryTools" v-model="directoryFilters" :search-emails="filters.emails"
+          @emails-applied="keyword = ''" />
+        <div class="ac-claim-select" :class="{ 'ac-filtered': claimFilter !== 'all' }">
+          <GroupedSelectMenu v-model="claimFilter" :options="claimOptions" aria-label="领取状态筛选" block />
         </div>
         <div class="ac-group-select">
           <GroupedSelectMenu v-model="groupFilter" :options="groupFilterOptions" aria-label="账号组筛选" block />
@@ -67,6 +77,35 @@
         </div>
       </div>
 
+      <div v-if="apiMissing || filters.emails || creationLabel" class="ac-active-filters" aria-live="polite">
+        <template v-if="apiMissing">
+          <span class="ac-filter-chip">
+            <button type="button" class="flex items-center gap-2" :aria-label="'清除筛选：' + missingLabels[apiMissing]" @click="clearApiMissing">
+              {{ missingLabels[apiMissing] }} <AccountIcon name="close" :size="14" />
+            </button>
+          </span>
+          <span class="text-sm">{{ apiMissing === 'key' ? '可在账号详情的「更多操作」中查看 Key 提取选项。' : '可在账号详情中刷新余额，重新获取额度和本月用量。' }}</span>
+        </template>
+        <span v-if="filters.emails" class="ac-filter-chip">
+          <button type="button" @click="queryTools?.openEmails()">
+            邮箱 {{ filters.emails.length }} 个<template v-if="emailMatches && !loading && !listError"> · 匹配 {{ emailMatches.matched }} 个</template>
+          </button>
+          <button type="button" aria-label="清除邮箱查询" @click="clearEmailSearch">
+            <AccountIcon name="close" :size="14" />
+          </button>
+        </span>
+        <button v-if="filters.emails && !loading && !listError && emailMatches?.unmatched.length"
+          type="button" class="ac-clear" @click="showMissing = true">
+          查看未匹配的 {{ emailMatches.unmatched.length }} 个邮箱
+        </button>
+        <span v-if="creationLabel" class="ac-filter-chip">
+          <button type="button" @click="queryTools?.openRange()">创建时间 · {{ creationLabel }}</button>
+          <button type="button" aria-label="清除创建时间" @click="directoryFilters = { emails: directoryFilters.emails }">
+            <AccountIcon name="close" :size="14" />
+          </button>
+        </span>
+      </div>
+
       <BalanceRefreshProgress @updated="loadData({ silentErrorToast: true })" />
 
       <div v-if="listError" class="ac-empty" role="alert">
@@ -92,6 +131,19 @@
         :total-count="accountListTotal" :page-size-options="pageSizeOptions" :custom-page-size-max="maxPageSize"
         unit="个账号" :disabled="loading" />
     </section>
+
+    <ModalShell :open="showMissing" max-width="29rem" close-on-backdrop @close="showMissing = false">
+      <ModalHeader title="未匹配的邮箱" subtitle="这些邮箱在当前筛选范围内没有匹配的账号。" @close="showMissing = false" />
+      <ModalBody>
+        <textarea readonly rows="8" class="ui-textarea-sm font-mono" aria-label="未匹配的邮箱"
+          :value="missingEmails" @keydown.esc="showMissing = false" />
+      </ModalBody>
+      <ModalFooter>
+        <Button size="sm" variant="outline" @click="showMissing = false">关闭</Button>
+        <Button size="sm" variant="primary" :disabled="!missingEmails" @click="copyAccountField(missingEmails, '未匹配邮箱')">复制邮箱</Button>
+      </ModalFooter>
+    </ModalShell>
+    <AccountExport v-if="exportRequest" v-bind="exportRequest" @close="exportRequest = null" />
 
     <ModalShell :open="showLoginDetails" max-width="68rem" placement="end" :z-index="125"
       panel-class="flex h-[calc(100dvh-32px)] max-h-[calc(100dvh-32px)] flex-col"
@@ -124,15 +176,22 @@
       :z-index="125"
       align="start"
       placement="end"
-      panel-class="flex h-[calc(100vh-32px)] max-h-[calc(100vh-32px)] flex-col"
+      panel-class="flex h-[calc(100dvh-32px)] max-h-[calc(100dvh-32px)] flex-col"
       @close="closeBatchLoginDrawer"
     >
       <ModalHeader
-        title="协议登录"
-        :subtitle="batchLoginBusy ? '关闭抽屉后继续处理，可随时查看进度。' : '粘贴账号并分配 IP，完成后自动导入账号管理。'"
-        @close="closeBatchLoginDrawer"
-      />
-      <div class="scrollbar-slim flex-1 overflow-y-auto p-4 sm:p-5">
+        title="批量协议登录"
+        :subtitle="batchLoginBusy ? '关闭抽屉后继续处理，可随时查看进度。' : ''"
+        :show-close="false"
+      >
+        <template #actions>
+          <button type="button" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-muted"
+            aria-label="关闭" @click="closeBatchLoginDrawer">
+            <AccountIcon name="close" :size="18" />
+          </button>
+        </template>
+      </ModalHeader>
+      <div class="scrollbar-slim min-h-0 flex-1 overflow-y-auto px-4 scroll-pb-36 sm:px-6">
         <BatchLogin
           v-if="batchLoginMounted"
           @imported="handleBatchLoginImported"
@@ -729,6 +788,10 @@ import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import { accountsApi, type Account, type OpenAIHeadlessLoginCredentials, type RechargeInfo } from '@/api/accounts'
 import AccountResults from './accounts/AccountResults.vue'
+import { claimOptions, provideClaimActions } from './accounts/accountClaims'
+import AccountDirectoryFilters from './accounts/AccountDirectoryFilters.vue'
+import AccountExport from './accounts/AccountExport.vue'
+import { parseEmails, rangeLabel, searchEmails } from './accounts/directoryFilters'
 import AccountIcon from './accounts/AccountIcon.vue'
 import AccountManageMenu from './accounts/AccountManageMenu.vue'
 import BatchLogin from './BatchLogin.vue'
@@ -755,6 +818,19 @@ import {
 
 defineOptions({ name: 'Accounts' })
 
+const router = useRouter()
+const route = useRoute()
+const missingLabels = {
+  key: '未配置 Key',
+  balance: '未获取余额',
+  total_granted: '未获取总额度',
+  total_used: '未获取本月用量',
+}
+const apiMissing = computed(() => {
+  const field = route.query.api_missing
+  return typeof field === 'string' && Object.hasOwn(missingLabels, field) ? field as keyof typeof missingLabels : undefined
+})
+
 const toast = useToast()
 const balanceRefresh = useBalanceRefreshStore()
 const apiKeyBusyId = ref('')
@@ -778,9 +854,13 @@ const {
   listError,
   saving,
   showModal,
+  filters,
+  directoryFilters,
+  emailMatches,
   keyword,
   statusFilter,
   groupFilter,
+  claimFilter,
   sort,
   statusFilterOptions,
   groupFilterOptions,
@@ -880,10 +960,8 @@ const {
   saveAccount,
   runBulkAction,
   bindSelectedAccountsToGroup,
-} = useAccountsPage()
+} = useAccountsPage(apiMissing)
 
-const router = useRouter()
-const route = useRoute()
 const showBatchLoginDrawer = ref(false)
 const batchLoginStore = useBatchLoginStore()
 const { busy: batchLoginBusy, task: activeLoginTask } = storeToRefs(batchLoginStore)
@@ -964,16 +1042,61 @@ const views = [
   { id: 'cards', label: '看板', title: '按状态查看本页账号' },
 ] as const
 
-const hasFilters = computed(() => Boolean(keyword.value.trim()) || statusFilter.value !== 'all' || groupFilter.value !== 'all')
+const queryTools = ref<InstanceType<typeof AccountDirectoryFilters>>()
+const showMissing = ref(false)
+const missingEmails = computed(() => emailMatches.value?.unmatched.join('\n') || '')
+const creationLabel = computed(() => rangeLabel(directoryFilters.value))
+const hasFilters = computed(() => Boolean(apiMissing.value || keyword.value.trim() || directoryFilters.value.emails || creationLabel.value)
+  || statusFilter.value !== 'all' || groupFilter.value !== 'all' || claimFilter.value !== 'all')
+const { claimBusy, setBatchClaimed } = provideClaimActions(loadData, clearSelection)
+const selectedRows = computed(() => pagedAccounts.value.filter(row => isSelected(row.id)))
+const exportRequest = ref<{ filters: typeof filters.value; selected: string[]; total: number } | null>(null)
+
+function openExport() {
+  if (loading.value || listError.value || !accountListTotal.value) return
+  exportRequest.value = {
+    filters: filters.value,
+    selected: selectedRows.value.map(row => row.profile_id),
+    total: accountListTotal.value,
+  }
+}
+
+function onSearchEnter(event: KeyboardEvent) {
+  if (event.shiftKey || event.isComposing) return
+  event.preventDefault()
+  if ((keyword.value.match(/@/g)?.length ?? 0) > 1 && parseEmails(keyword.value).error) {
+    queryTools.value?.openEmails(keyword.value)
+  }
+}
+
+function clearEmailSearch() {
+  if (searchEmails(keyword.value)) keyword.value = ''
+  directoryFilters.value = { ...directoryFilters.value, emails: undefined }
+}
+
 function selectSort(field: string | string[]) {
   if (field === '') sort.value = null
   else if (isSortField(field) && sort.value?.sort_by !== field) sort.value = initialSort(field)
 }
 
-function clearFilters() {
+function clearApiMissing() {
+  if (apiMissing.value) void router.replace({ query: { ...route.query, api_missing: undefined } })
+}
+
+function resetDirectoryFilters() {
+  directoryFilters.value = {}
+  claimFilter.value = 'all'
   keyword.value = ''
   groupFilter.value = 'all'
   statusFilter.value = 'all'
+}
+
+// An overview link represents all matching accounts, even when this page was cached.
+watch(apiMissing, field => { if (field) resetDirectoryFilters() })
+
+function clearFilters() {
+  resetDirectoryFilters()
+  clearApiMissing()
 }
 
 const manageMenu = computed(() => [
@@ -1005,6 +1128,8 @@ const {
   openCreateModal,
   openImportModal,
   openBatchLogin: openBatchLoginDrawer,
+  openExport,
+  setClaimed: claimed => setBatchClaimed(selectedRows.value, claimed),
   runBulkAction,
   bindSelectedAccountsToGroup,
 })

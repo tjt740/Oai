@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections import Counter
 from datetime import datetime, timedelta
@@ -12,6 +11,7 @@ from fastapi import APIRouter, Header, Response
 
 from api.support import require_admin
 from services.account_data import beijing_time
+from services.account_directory import API_AMOUNTS, missing_amounts
 from services.account_service import account_service
 from services.account_status import account_status_category
 from services.openai_api_key_service import account_identity, openai_api_key_service
@@ -71,14 +71,6 @@ def _empty(plan: str) -> dict:
     }
 
 
-def _amounts(record: dict) -> dict:
-    return {
-        name: Decimal(str(value))
-        for name in ("balance", "total_granted", "total_used")
-        if type(value := record.get(name)) in (float, int) and math.isfinite(value)
-    }
-
-
 def build_overview(accounts: list[dict], records: dict, now: datetime) -> dict:
     # Creation dates are calendar days in Beijing. Expiry windows use the exact time.
     now = now.replace(tzinfo=None, microsecond=0)
@@ -87,6 +79,8 @@ def build_overview(accounts: list[dict], records: dict, now: datetime) -> dict:
     week_start = (today - timedelta(days=6)).isoformat()
     today_str = today.isoformat()
     totals = _empty("合计")
+    missing = dict.fromkeys(API_AMOUNTS, 0)
+    incomplete = 0
     plans: dict[str, dict] = {}
     expiries = {"keys": Counter(), "credits": Counter()}
     for account in accounts:
@@ -102,7 +96,12 @@ def build_overview(accounts: list[dict], records: dict, now: datetime) -> dict:
         if day in days:
             days[day] += 1
         has_key = bool(record.get("has_key"))
-        values = _amounts(record)
+        absent = missing_amounts(record)
+        values = {name: Decimal(str(record[name])) for name in API_AMOUNTS if name not in absent}
+        if absent:
+            incomplete += 1
+            for name in absent:
+                missing[name] += 1
         currency = str(record.get("currency") or "USD").strip().upper()
         if not re.fullmatch("[A-Z]{3}", currency):
             currency = "其他"
@@ -130,6 +129,8 @@ def build_overview(accounts: list[dict], records: dict, now: datetime) -> dict:
                     amounts[key] = amounts.get(key, Decimal(0)) + amount
     return {
         "as_of": now.isoformat(sep=" "),
+        "missing": missing,
+        "incomplete": incomplete,
         "totals": totals,
         "plans": sorted(plans.values(), key=lambda item: (-item["count"], item["plan"])),
         "days": [{"date": day, "count": count} for day, count in days.items()],

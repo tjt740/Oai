@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from api.batch_login import BatchLoginAccount, BatchLoginRequest, _run_batch_login
 from api.support import require_admin
-from services.account_directory import AccountSortField, directory_sort_value, matches_directory, network_record, search_terms
+from services.account_data import text as profile_text
+from services.account_directory import (
+    AccountSortField, ClaimStatus, MissingAPIField, claim_state, directory_sort_value,
+    directory_timestamp, has_api_value, matches_directory, missing_amounts, network_record, search_terms,
+)
 from services.account_events import account_events
 from services.account_service import account_service
 from services.balance_refresh import balance_refresh
@@ -30,6 +36,59 @@ from services.openai_api_key_service import (
 from services.openai_billing_service import OpenAIBillingError, openai_billing_service
 from services import recharge_automation
 from services import api_key_automation
+
+
+class DirectoryFilters(BaseModel):
+    keyword: str = ""
+    api_missing: MissingAPIField | None = None
+    status: str = "all"
+    claim_status: ClaimStatus | Literal["all"] = "all"
+    group_id: str = "all"
+    emails: list[str] | None = Field(default=None, min_length=1, max_length=10000)
+    created_from: int | None = Field(default=None, ge=0)
+    created_until: int | None = Field(default=None, ge=0)
+    sort_by: AccountSortField | None = None
+    sort_order: Literal["asc", "desc"] = "desc"
+
+    @field_validator("emails")
+    @classmethod
+    def unique_emails(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        unique = {}
+        for value in values:
+            email = value.strip()
+            if len(email) > 320 or not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
+                raise ValueError("请每行填写一个完整邮箱")
+            unique.setdefault(email.casefold(), email)
+        return list(unique.values())
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.created_from is not None and self.created_until is not None and self.created_from >= self.created_until:
+            raise ValueError("开始时间不能晚于结束时间")
+        return self
+
+
+class DirectoryQuery(DirectoryFilters):
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=500, ge=1, le=500)
+
+
+class DirectoryExport(DirectoryFilters, extra="forbid"):
+    scope: Literal["selected", "filtered"]
+    profile_ids: list[str] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def check_selection(self):
+        if (self.scope == "selected") != (self.profile_ids is not None):
+            raise ValueError("导出范围与所选账号不一致")
+        return self
+
+
+class ClaimUpdate(BaseModel, extra="forbid"):
+    profile_ids: list[str] = Field(min_length=1, max_length=500)
+    claimed: StrictBool
 
 
 class AccountCreateRequest(BaseModel):
@@ -268,23 +327,38 @@ def _status_matches_filter(account: dict[str, Any], status_filter: str) -> bool:
     return status == expected if expected else status.lower() == status_filter
 
 
-def _directory_matches(items, keyword, status, group_id, labels):
-    terms = search_terms(keyword)
+def _directory_matches(items, filters: DirectoryFilters, labels, *, now: float, pending: list[float] | None = None):
+    terms = search_terms(filters.keyword)
+    emails = {email.casefold() for email in filters.emails or []}
+    start, end = filters.created_from, filters.created_until
     groups = {
         _account_group_id(g.get("id")): g.get("name", "") for g in _config_dict_list("account_groups")
     } if terms else {}
     for item in items:
-        if not _status_matches_filter(item, status) or not _account_matches_group(item, group_id):
+        if emails and _clean_text(item.get("email")).casefold() not in emails:
+            continue
+        if start is not None or end is not None:
+            created = directory_timestamp(item.get("created_at"))
+            if created is None or (start is not None and created < start) or (end is not None and created >= end):
+                continue
+        if not _status_matches_filter(item, filters.status) or not _account_matches_group(item, filters.group_id):
+            continue
+        label = labels.get(account_identity(item), {}) if terms or filters.api_missing else {}
+        if filters.api_missing and has_api_value(label, filters.api_missing):
             continue
         if terms:
             group = _clean_text(item.get("group_id"))
-            label = labels.get(account_identity(item), {})
             if not matches_directory(
                 item, terms, groups.get(group, "") if group else "未分组",
                 label.get("masked_key", "") + " " + label.get("api_key", ""), account_status_label(account_status_category(item)),
             ):
                 continue
-        yield item
+        state, deadline = claim_state(item, now)
+        if pending is not None and state == "unavailable" and deadline is not None:
+            pending.append(deadline)
+        if filters.claim_status != "all" and filters.claim_status != state:
+            continue
+        yield {**item, "claim_status": state, "claim_available_at": deadline}
 
 
 def _checked_network(item: dict) -> dict:
@@ -304,42 +378,52 @@ def _account_matches_group(account: dict[str, Any], group_id: str) -> bool:
     return current == group_id
 
 
-def _accounts_page(
-        *,
-        page: int,
-        page_size: int,
-        keyword: str,
-        status: str,
-        group_id: str,
-        sort_by: AccountSortField | None = None,
-        sort_order: Literal["asc", "desc"] = "desc",
-) -> dict[str, Any]:
+def _directory_rows(items: list[dict], filters: DirectoryFilters, summaries: dict, *,
+                    now: float, pending: list[float] | None = None) -> list[dict]:
+    rows = list(_directory_matches(items, filters, summaries, now=now, pending=pending))
+    field = filters.sort_by
+    if field is not None:
+        def sort_key(item: dict) -> tuple[bool, float]:
+            value = directory_sort_value(item, summaries.get(account_identity(item), {}), field)
+            if value is None:
+                return True, 0
+            return False, -value if filters.sort_order == "desc" else value
+
+        rows.sort(key=sort_key)
+    elif filters.emails:
+        positions = {email.casefold(): i for i, email in enumerate(filters.emails)}
+        rows.sort(key=lambda item: positions[_clean_text(item.get("email")).casefold()])
+    return rows
+
+
+def _accounts_page(query: DirectoryQuery) -> dict[str, Any]:
     items = account_service.list_accounts()
     summaries = openai_api_key_service.directory_summaries()
     empty_summary = openai_api_key_service.summary({})
-    filtered = list(_directory_matches(items, keyword, status, group_id, summaries))
-
-    def summary_for(item: dict) -> dict:
-        return summaries.get(account_identity(item), empty_summary)
-
-    if sort_by is not None:
-        def sort_key(item: dict) -> tuple[bool, float]:
-            value = directory_sort_value(item, summary_for(item), sort_by)
-            if value is None:
-                return True, 0
-            return False, -value if sort_order == "desc" else value
-
-        filtered.sort(key=sort_key)
-    safe_page = max(1, page)
-    safe_page_size = max(1, min(page_size, 500))
-    start = (safe_page - 1) * safe_page_size
-    end = start + safe_page_size
+    now = time.time()
+    # A pending account can enter an empty "available" result without a write or event.
+    pending = [] if query.claim_status in ("available", "unavailable") else None
+    filtered = _directory_rows(items, query, summaries, now=now, pending=pending)
+    batch = None
+    if query.emails:
+        found = {_clean_text(item.get("email")).casefold() for item in filtered}
+        batch = {
+            "matched": len(found), "total": len(query.emails),
+            "unmatched": [email for email in query.emails if email.casefold() not in found],
+        }
+    start = (query.page - 1) * query.page_size
+    page_rows = filtered[start:start + query.page_size]
+    if pending is None:
+        pending = [row["claim_available_at"] for row in page_rows if row["claim_status"] == "unavailable"]
     return {
-        "items": [_account_for_api(item, summary=summary_for(item)) for item in filtered[start:end]],
+        "items": [_account_for_api(item, summary=summaries.get(account_identity(item), empty_summary))
+                  for item in page_rows],
+        "claim_refresh_ms": int((min(pending) - now) * 1000) + 1 if pending else None,
         "total": len(filtered),
         "all_total": len(items),
-        "page": safe_page,
-        "page_size": safe_page_size,
+        "page": query.page,
+        "page_size": query.page_size,
+        "batch": batch,
     }
 
 
@@ -445,55 +529,67 @@ def create_router() -> APIRouter:
         })
 
     @router.get("/api/accounts")
-    async def get_accounts(
-            page: int = Query(default=1, ge=1),
-            page_size: int = Query(default=500, ge=1, le=500),
-            keyword: str = "",
-            status: str = "all",
-            group_id: str = "all",
-            sort_by: AccountSortField | None = None,
-            sort_order: Literal["asc", "desc"] = "desc",
-            authorization: str | None = Header(default=None),
-    ):
+    def get_accounts(query: DirectoryQuery = Query(), authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return _accounts_page(
-            page=page,
-            page_size=page_size,
-            keyword=keyword,
-            status=status,
-            group_id=group_id,
-            sort_by=sort_by,
-            sort_order=sort_order,
-        )
+        return _accounts_page(query)
+
+    @router.post("/api/accounts/search")
+    def search_accounts(body: DirectoryQuery, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        return JSONResponse(_accounts_page(body), headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/accounts/claim-status")
+    def set_claim_status(body: ClaimUpdate, authorization: str | None = Header(default=None)):
+        admin = require_admin(authorization)
+        try:
+            updated = account_service.set_claimed(body.profile_ids, body.claimed, str(admin["name"]))
+        except ValueError as exc:
+            raise HTTPException(409, detail={"error": str(exc)}) from exc
+        return {"updated": updated}
+
+    @router.post("/api/accounts/profile-export")
+    def export_profiles(body: DirectoryExport, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        summaries = openai_api_key_service.directory_summaries() if body.keyword or body.sort_by or body.api_missing else {}
+        rows = _directory_rows(account_service.list_accounts(), body, summaries, now=time.time())
+        if body.scope == "selected":
+            ids = set(body.profile_ids or [])
+            rows = [item for item in rows if item.get("profile_id") in ids]
+            if not ids or {item["profile_id"] for item in rows} != ids or len(rows) != len(ids):
+                raise HTTPException(409, detail={"error": "所选账号已变更，请刷新后重新选择"})
+        # Project only fields used by the profile file, never the full directory payload.
+        fields = ("email", "account_id", "user_id", "type")
+        items = [{key: profile_text(row.get(key)) for key in fields} for row in rows]
+        return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/accounts/key-labels")
-    async def key_labels(
-            keyword: str = "", status: str = "all", group_id: str = "all",
-            authorization: str | None = Header(default=None),
-    ):
+    def key_labels(filters: DirectoryFilters = Query(), authorization: str | None = Header(default=None)):
         require_admin(authorization)
         labels = openai_api_key_service.directory_labels()
-        matches = _directory_matches(account_service.list_accounts(), keyword, status, group_id, labels)
+        matches = _directory_matches(account_service.list_accounts(), filters, labels, now=time.time())
         rows = []
         for account in matches:
             label = labels.get(account_identity(account))
             if label and label.get("masked_key"):
-                rows.append({"email": _clean_text(account.get("email")), **label})
+                rows.append({"email": _clean_text(account.get("email")),
+                             **{k: label.get(k) for k in ("masked_key", "balance", "currency")}})
         return {"items": rows}
 
     @router.get("/api/accounts/key-export")
-    async def key_export(
-            keyword: str = "", status: str = "all", group_id: str = "all",
-            authorization: str | None = Header(default=None),
-    ):
+    def key_export(filters: DirectoryFilters = Query(), authorization: str | None = Header(default=None)):
+        return filtered_keys(filters, authorization)
+
+    @router.post("/api/accounts/key-export")
+    def filtered_keys(filters: DirectoryFilters, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         labels = openai_api_key_service.directory_labels(include_keys=True)
-        matches = _directory_matches(account_service.list_accounts(), keyword, status, group_id, labels)
+        matches = _directory_matches(account_service.list_accounts(), filters, labels, now=time.time())
         rows = []
         for account in matches:
             label = labels.get(account_identity(account))
             if label and label.get("api_key"):
-                rows.append({"email": _clean_text(account.get("email")), **label})
+                rows.append({"email": _clean_text(account.get("email")),
+                             **{k: label.get(k) for k in ("api_key", "masked_key", "balance", "currency")}})
         return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/accounts/row-summary")
@@ -518,10 +614,19 @@ def create_router() -> APIRouter:
         }
 
     @router.post("/api/accounts/balances/refresh", status_code=202)
-    async def refresh_all_balances(authorization: str | None = Header(default=None)):
+    def refresh_balances(authorization: str | None = Header(default=None), missing_only: bool = False):
         owner = str(require_admin(authorization).get("id") or "admin")
+        accounts = account_service.list_accounts()
+        if missing_only:
+            records = openai_api_key_service.overview_records()
+            accounts = [
+                account for account in accounts
+                if missing_amounts(records.get(account_identity(account), {}))
+            ]
+            if not accounts:
+                raise HTTPException(409, detail={"error": "已无缺失的额度数据，请刷新概览"})
         task = balance_refresh.start(
-            owner, account_service.list_accounts(), openai_api_key_service.refresh,
+            owner, accounts, openai_api_key_service.refresh,
             openai_api_key_service.summary_for_account,
             lambda account: account_service.get_account(_account_payload_token(account)),
         )
@@ -611,6 +716,9 @@ def create_router() -> APIRouter:
                 duplicate_skipped += 1
                 continue
             cleaned = dict(item)
+            # Manual claim records may only be set by the administrator action.
+            for key in ("claim_status", "claim_available_at", "claimed_at", "claimed_by"):
+                cleaned.pop(key, None)
             cleaned["created_by_admin"] = creator
             cleaned.update(_checked_network(item))
             for key in ("platform_access_token", "platform_refresh_token", "platform_id_token", "platform_error"):
@@ -638,7 +746,8 @@ def create_router() -> APIRouter:
                     continue
                 replaced_tokens.append(old_token)
                 payload["created_by_admin"] = existing.get("created_by_admin", "")
-                for field in ("proxy", "group_id", "created_at", "login_ip", "login_socks5", "login_network_at", "login_ip_source"):
+                for field in ("proxy", "group_id", "created_at", "login_ip", "login_socks5", "login_network_at",
+                              "login_ip_source", "claimed_at", "claimed_by", "recharge_info"):
                     if field.startswith("login_") and payload.get("login_network_at"):
                         continue
                     if payload.get(field) in (None, "") and existing.get(field) not in (None, ""):

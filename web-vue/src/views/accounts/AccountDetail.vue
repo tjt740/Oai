@@ -31,6 +31,7 @@
               <button title="复制套餐" @click="emit('copy', accountTypeText(item), '套餐')">
                 <AccountTag :item="item" kind="type" />
               </button>
+              <AccountClaimTag :item="item" />
               <span class="truncate">{{ group }}</span>
             </div>
           </div>
@@ -99,6 +100,7 @@ import BalanceRefreshButton from './BalanceRefreshButton.vue'
 import AccountCopyCell from './AccountCopyCell.vue'
 import IpCountry from './IpCountry.vue'
 import AccountIcon from './AccountIcon.vue'
+import AccountClaimTag from './AccountClaimTag.vue'
 import AccountTag from './AccountTag.vue'
 import {
   accountCreatedText, accountPrimaryText, accountProxyText,

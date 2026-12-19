@@ -29,6 +29,8 @@ type AccountActionMenuRuntimeOptions = {
   accountGroupsLoading: ReadableRef<boolean>
   bindAccountGroupOptions: ReadableRef<readonly AccountGroupBindOption[]>
   selectedBindGroupId: WritableRef<string>
+  openExport: () => void
+  setClaimed: (claimed: boolean) => Promise<void>
   openCreateModal: () => void
   openImportModal: (mode: AccountImportMode) => void
   openBatchLogin: () => void
@@ -95,7 +97,12 @@ export function useAccountActionMenuRuntime(options: AccountActionMenuRuntimeOpt
 
   const batchMenuItems = computed<AccountActionMenuItem[]>(() => actionMenuGroups<AccountActionMenuItem>(
     [
+      { key: 'export', label: '导出选中账号资料' },
       { key: 'refresh', label: '批量刷新账号信息' },
+    ],
+    [
+      { key: 'claim', label: '批量标记已领取' },
+      { key: 'unclaim', label: '批量撤销已领取' },
     ],
     bindAccountGroupBatchItems.value,
     [
@@ -106,6 +113,8 @@ export function useAccountActionMenuRuntime(options: AccountActionMenuRuntimeOpt
   ))
 
   async function handleBatchAction(action: string) {
+    if (action === 'export') return options.openExport()
+    if (action === 'claim' || action === 'unclaim') return options.setClaimed(action === 'claim')
     if (action.startsWith(BIND_ACCOUNT_GROUP_ACTION_PREFIX)) {
       options.selectedBindGroupId.value = action.slice(BIND_ACCOUNT_GROUP_ACTION_PREFIX.length)
       await options.bindSelectedAccountsToGroup()

@@ -304,11 +304,14 @@ class OpenAIAPIKeyService:
         return {identity: self.summary(record) for identity, record in records.items() if isinstance(record, dict)}
 
     def directory_labels(self, *, include_keys: bool = False) -> dict[str, dict[str, Any]]:
-        """Read the archive once for a directory query, retaining only display values."""
+        """Read display and filter fields from the same snapshot."""
         with self._lock:
             records = self._read()
         return {
             identity: {
+                "has_key": bool(_clean(record.get("api_key"))),
+                "total_granted": record.get("total_granted"),
+                "total_used": record.get("total_used"),
                 "masked_key": _mask_key(record.get("api_key")),
                 **({"api_key": _clean(record.get("api_key"))} if include_keys else {}),
                 "balance": record.get("balance") if isinstance(record.get("balance"), (float, int)) else None,

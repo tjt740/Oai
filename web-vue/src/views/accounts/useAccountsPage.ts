@@ -1,5 +1,5 @@
-import { computed, ref, shallowRef, toRef, watch } from 'vue'
-import { accountsApi, type Account } from '@/api/accounts'
+import { computed, ref, shallowRef, toRef, watch, type Ref } from 'vue'
+import { accountsApi, type Account, type AccountListParams, type ClaimStatus, type DirectoryFilters, type EmailMatches } from '@/api/accounts'
 import { preferenceKeys, setJsonPreference } from '@/lib/preferences'
 import { usePageRuntime } from '@/composables/usePageRuntime'
 import { usePagedQuery } from '@/composables/usePageQuery'
@@ -7,6 +7,7 @@ import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/lib/errorMessage'
 import { provideAccountSummary } from './accountSummary'
 import { savedAccountSort } from './accountSort'
+import { searchEmails } from './directoryFilters'
 import { useAccountBulkActionsRuntime } from './accountBulkActionsRuntime'
 import { useAccountBulkProgressRuntime } from './accountBulkProgressRuntime'
 import { useAccountCrudRuntime } from './accountCrudRuntime'
@@ -32,27 +33,35 @@ function normalizeErrorMessage(error: unknown): string {
   return errorMessage(error)
 }
 
-export function useAccountsPage() {
+export function useAccountsPage(apiMissing: Ref<AccountListParams['api_missing']>) {
   const loading = ref(false)
   const keyword = ref('')
   const statusFilter = ref<AccountListStatusFilter>('all')
   const groupFilter = ref('all')
+  const claimFilter = ref<ClaimStatus | 'all'>('all')
+  const directoryFilters = shallowRef<DirectoryFilters>({})
+  const emailMatches = shallowRef<EmailMatches | null>(null)
   const sort = shallowRef(savedAccountSort())
   watch(sort, value => setJsonPreference(preferenceKeys.accountsSort, value))
   const pageSize = ref(DEFAULT_PAGE_SIZE)
   const accounts = ref<Account[]>([])
   provideAccountSummary(accounts, async () => {
-    if (sort.value) await loadData()
+    if (sort.value || apiMissing.value) await loadData()
   })
   const accountAllTotal = ref(0)
   const viewMode = ref<AccountsViewMode>('list')
   const bulkProgress = useAccountBulkProgressRuntime()
   const toast = useToast()
   const pageRuntime = usePageRuntime('accounts')
+  const keywordEmails = computed(() => searchEmails(keyword.value))
   const filters = computed(() => ({
-    keyword: keyword.value.trim(),
+    api_missing: apiMissing.value,
+    keyword: keywordEmails.value ? '' : keyword.value.trim(),
     status: statusFilter.value,
     group_id: groupFilter.value,
+    claim_status: claimFilter.value,
+    ...directoryFilters.value,
+    emails: keywordEmails.value ?? directoryFilters.value.emails,
     ...sort.value,
   }))
   const displayedFilters = shallowRef<typeof filters.value>()
@@ -76,10 +85,16 @@ export function useAccountsPage() {
     },
     resolveTotal: (res) => res.total ?? res.accounts?.length ?? 0,
     apply: (res) => {
+      pageRuntime.clearTimer('accounts:claim-deadline')
+      if (res.claim_refresh_ms != null) {
+        const delay = Math.min(2_147_483_647, Math.max(100, res.claim_refresh_ms))
+        pageRuntime.setTimer('accounts:claim-deadline', delay, () => void loadData())
+      }
       displayedFilters.value = res.requestedFilters
+      emailMatches.value = res.batch ?? null
       accountAllTotal.value = Number(res.all_total ?? 0)
-      accounts.value = res.accounts || []
-      accountSelection.pruneToCurrentAccounts()
+      accountSelection.pruneToCurrentAccounts(res.accounts)
+      accounts.value = res.accounts
     },
   })
   const filteredAccounts = computed(() => accounts.value)
@@ -296,10 +311,7 @@ export function useAccountsPage() {
     viewMode,
     pageSize,
     currentPage,
-    keyword,
-    statusFilter,
-    groupFilter,
-    sort,
+    filters,
     pageSizeDefault: DEFAULT_PAGE_SIZE,
     maxPageSize: MAX_PAGE_SIZE,
     reloadTimerKey: LIST_RELOAD_TIMER_KEY,
@@ -326,9 +338,13 @@ export function useAccountsPage() {
     listError: accountListQuery.error,
     saving,
     showModal,
+    filters,
+    directoryFilters,
+    emailMatches,
     keyword,
     statusFilter,
     groupFilter,
+    claimFilter,
     sort,
     statusFilterOptions,
     groupFilterOptions,

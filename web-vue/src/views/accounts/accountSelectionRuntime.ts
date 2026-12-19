@@ -19,10 +19,12 @@ export function useAccountSelectionRuntime(options: AccountSelectionRuntimeOptio
     return visible.every((id) => selectedSet.value.has(id))
   })
 
-  function pruneToCurrentAccounts() {
+  function pruneToCurrentAccounts(next: Account[]) {
     if (!selectedIds.value.length) return
-    const existingIds = new Set(options.accounts.value.map((item) => item.id))
-    selectedIds.value = selectedIds.value.filter((id) => existingIds.has(id))
+    // Display IDs can be reused after a deletion or a re-import of the same email.
+    const previous = new Map(options.accounts.value.map(row => [row.id, row.profile_id]))
+    const valid = new Set(next.filter(row => previous.get(row.id) === row.profile_id).map(row => row.id))
+    selectedIds.value = selectedIds.value.filter(id => valid.has(id))
   }
 
   function isSelected(accountId: string) {

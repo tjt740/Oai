@@ -1,6 +1,8 @@
 ﻿import apiClient from './client'
+import type { ExportProfile } from './accountData'
 import type { ProxyGroup } from './proxy'
 
+export type ClaimStatus = 'claimed' | 'unclaimed' | 'available' | 'unavailable'
 export type AccountBackendStatus = '正常' | '限流' | '异常' | '禁用'
 export type AccountStatusCategory = 'normal' | 'limited' | 'abnormal' | 'disabled'
 
@@ -51,6 +53,11 @@ export interface RechargeInfo {
 
 export interface Account {
   id: string
+  profile_id: string
+  claim_status: ClaimStatus
+  claim_available_at?: number | null
+  claimed_at?: string
+  claimed_by?: string
   openai_api_key?: OpenAIAPIKeySummary
   recharge_info?: RechargeInfo
   access_token?: string
@@ -96,7 +103,11 @@ export interface Account {
   is_demo?: boolean
 }
 
+export type EmailMatches = { matched: number; total: number; unmatched: string[] }
+
 export interface AccountsResponse {
+  claim_refresh_ms?: number | null
+  batch?: EmailMatches | null
   accounts: Account[]
   total?: number
   all_total?: number
@@ -140,6 +151,8 @@ export interface AccountRefreshProgress {
 type BackendAccount = Record<string, any>
 
 type BackendAccountsResponse = {
+  claim_refresh_ms?: number | null
+  batch?: EmailMatches | null
   items?: BackendAccount[]
   total?: number
   all_total?: number
@@ -319,6 +332,11 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
 
   return {
     id,
+    profile_id: cleanString(item.profile_id),
+    claim_status: item.claim_status ?? 'unclaimed',
+    claim_available_at: item.claim_available_at,
+    claimed_at: cleanString(item.claimed_at),
+    claimed_by: cleanString(item.claimed_by),
     openai_api_key: item.openai_api_key && typeof item.openai_api_key === 'object'
       ? item.openai_api_key as OpenAIAPIKeySummary
       : undefined,
@@ -362,10 +380,18 @@ export type AccountSortField =
 
 export type AccountSort = { sort_by: AccountSortField; sort_order: 'asc' | 'desc' }
 
-export type AccountListParams = Partial<AccountSort> & {
+export type DirectoryFilters = {
+  emails?: string[]
+  created_from?: number
+  created_until?: number
+}
+
+export type AccountListParams = Partial<AccountSort> & DirectoryFilters & {
+  api_missing?: 'key' | 'balance' | 'total_granted' | 'total_used'
   page?: number
   page_size?: number
   keyword?: string
+  claim_status?: ClaimStatus | 'all'
   status?: 'all' | 'normal' | 'limited' | 'abnormal' | 'disabled'
   group_id?: string
 }
@@ -376,6 +402,8 @@ function mapAccountsResponse(response: BackendAccountsResponse): AccountsRespons
   const accounts = (response.items || []).map((item, index) => mapBackendAccount(item, index, usedIds))
   return {
     accounts,
+    claim_refresh_ms: response.claim_refresh_ms,
+    batch: response.batch,
     total: Number.isFinite(Number(response.total)) ? Number(response.total) : accounts.length,
     all_total: Number.isFinite(Number(response.all_total)) ? Number(response.all_total) : undefined,
     page: Number.isFinite(Number(response.page)) ? Number(response.page) : undefined,
@@ -559,12 +587,21 @@ export const accountsApi = {
     '/api/accounts/refresh-key', { email: item.email, user_id: item.user_id, access_token: accountTokenById.get(item.id) }, { timeout: 150000 },
   ),
   keyLabels: (params: AccountListParams) =>
-    apiClient.get<never, { items: AccountKeyLabel[] }>('/api/accounts/key-export', { params }),
+    apiClient.post<never, { items: AccountKeyLabel[] }>('/api/accounts/key-export', params),
+
+  setClaimed: (profile_ids: string[], claimed: boolean) =>
+    apiClient.post<never, { updated: number }>('/api/accounts/claim-status', { profile_ids, claimed }),
+
+  exportProfiles: (params: AccountListParams, selected: string[] | null) =>
+    apiClient.post<never, { items: ExportProfile[] }>('/api/accounts/profile-export', {
+      ...params,
+      ...(selected === null ? { scope: 'filtered' } : { scope: 'selected', profile_ids: selected }),
+    }),
 
   list: async (params?: AccountListParams) => {
-    const response = await apiClient.get<never, BackendAccountsResponse>('/api/accounts', {
-      params: params || undefined,
-    })
+    const response = params?.emails || params?.created_from != null || params?.created_until != null
+      ? await apiClient.post<never, BackendAccountsResponse>('/api/accounts/search', params)
+      : await apiClient.get<never, BackendAccountsResponse>('/api/accounts', { params })
     return mapAccountsResponse(response)
   },
 

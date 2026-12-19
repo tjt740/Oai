@@ -3,11 +3,14 @@
     <div class="ac-identity">
       <input type="checkbox" class="ac-check" :checked="selected" :disabled="item.is_demo"
         :aria-label="'选择 ' + accountPrimaryText(item)" @click.stop @change="emit('toggle', item.id)" />
-      <span class="ac-name" :title="accountPrimaryText(item)">{{ accountPrimaryText(item) }}</span>
+      <button v-if="item.email" type="button" class="ac-name ac-email" :title="'点击复制邮箱：' + item.email"
+        @click.stop="emit('copy', item.email, '邮箱')">{{ item.email }}</button>
+      <span v-else class="ac-name" :title="accountPrimaryText(item)">{{ accountPrimaryText(item) }}</span>
       <button class="ac-details" aria-label="查看详情" @click="emit('inspect', item)">详情</button>
     </div>
     <div class="ac-tags">
       <AccountTag :item="item" kind="type" />
+      <AccountClaimTag :item="item" />
       <button class="ac-group" :title="'筛选账号组 · ' + group" @click.stop="emit('filter', item.group_id || '__ungrouped__')">
         <AccountIcon v-if="item.group_id" name="folder" :size="13"/><span class="truncate">{{ group }}</span>
       </button>
@@ -30,6 +33,7 @@ import AccountNetwork from './AccountNetwork.vue'
 import AccountApiField from './AccountApiField.vue'
 import { API_COLUMNS } from './accountColumns'
 import AccountIcon from './AccountIcon.vue'
+import AccountClaimTag from './AccountClaimTag.vue'
 import AccountTag from './AccountTag.vue'
 import {
   accountPrimaryText,
