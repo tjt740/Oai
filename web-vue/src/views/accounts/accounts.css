@@ -177,7 +177,11 @@ html[data-theme="dark"] .ac-surface {
 .ac-claim-tag:enabled:hover { box-shadow: 0 0 0 1px currentColor; }
 .ac-split-tags { display: grid; justify-items: center; gap: 5px; }
 .ac-table .ac-status { padding-inline: 7px; }
-.ac-table .ac-plan { padding-inline: 5px; }
+.ac-table .ac-plan {
+  padding-inline: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .ac-filter-button {
   display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; height: 36px;
   border-radius: 9px; border: 1px solid var(--line); white-space: nowrap;
