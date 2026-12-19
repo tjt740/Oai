@@ -46,6 +46,9 @@ export interface RechargeTransaction {
 }
 
 export interface RechargeInfo {
+  subscription_active?: boolean | null
+  subscription_expires_at?: string | null
+  subscription_error?: string
   latest_subscription: RechargeTransaction | null
   latest_credit: RechargeTransaction | null
   checked_at: string
@@ -55,6 +58,7 @@ export interface Account {
   id: string
   profile_id: string
   claim_status: ClaimStatus
+  deferred_key?: boolean
   claim_available_at?: number | null
   claimed_at?: string
   claimed_by?: string
@@ -334,6 +338,7 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
     id,
     profile_id: cleanString(item.profile_id),
     claim_status: item.claim_status ?? 'unclaimed',
+    deferred_key: Boolean(item.deferred_key),
     claim_available_at: item.claim_available_at,
     claimed_at: cleanString(item.claimed_at),
     claimed_by: cleanString(item.claimed_by),
@@ -797,11 +802,11 @@ export const accountsApi = {
     }
   },
 
-  setOpenAIAPIKeyAuto: async (accountId: string, enabled: boolean) => {
+  setOpenAIAPIKeyAuto: async (accountId: string, enabled: boolean, credentials?: OpenAIHeadlessLoginCredentials) => {
     const response = await apiClient.post<
-      { access_token: string; enabled: boolean },
+      { access_token: string; enabled: boolean } & Partial<OpenAIHeadlessLoginCredentials>,
       OpenAIAPIKeyMutationResponse
-    >('/api/accounts/openai-api-key/auto', { access_token: resolveToken(accountId), enabled })
+    >('/api/accounts/openai-api-key/auto', { access_token: resolveToken(accountId), enabled, ...credentials }, { timeout: 120000 })
     return {
       item: response.item,
       account: response.account ? mapBackendAccount(response.account, 0, new Set()) : undefined,

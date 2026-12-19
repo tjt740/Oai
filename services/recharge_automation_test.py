@@ -27,7 +27,7 @@ class RechargeAutomationTest(unittest.TestCase):
 
         self.assertEqual(actual, result)
         query.assert_called_once_with(account)
-        update.assert_called_once_with("new-token", {"recharge_info": result}, True)
+        update.assert_called_once_with("new-token", {"recharge_info": result}, True, retain=True)
 
     def test_schedule_deduplicates_the_same_import_token(self) -> None:
         with patch.object(recharge_automation._executor, "submit") as submit:

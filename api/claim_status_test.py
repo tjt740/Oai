@@ -54,6 +54,17 @@ class ClaimStatusTest(unittest.TestCase):
         self.assertEqual(self.query(**query)["total"], 1)
         self.assertEqual(self.query(claim_status="unavailable")["total"], 0)
 
+    def test_inactive_subscription_does_not_break_other_countdowns(self):
+        self.service.update_account("fixture-0", {"deferred_key": True, "recharge_info": {
+            "latest_subscription": {"paid_at": "2026-01-01T00:00:00Z", "status": "paid"},
+            "subscription_active": False,
+        }}, quiet=True)
+        for result in (self.query(), self.query(claim_status="unavailable")):
+            row = next(item for item in result["items"] if item["profile_id"] == "0")
+            self.assertEqual(row["claim_status"], "unavailable")
+            self.assertIsNone(row["claim_available_at"])
+            self.assertEqual(result["claim_refresh_ms"], 1001)
+
     def test_batch_and_single_changes_are_persistent_idempotent_and_reversible(self):
         original = deepcopy(self.service.list_accounts())
         self.assertEqual(self.mark(["0", "1", "2", "2"]).json(), {"updated": 3})

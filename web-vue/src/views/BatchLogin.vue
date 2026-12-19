@@ -167,7 +167,7 @@
           <strong id="start-status" role="status" :class="{ warning: disabledReason && input.trim() }">
             {{ disabledReason || `已识别 ${parsed.accounts.length} 个账号，可以开始登录` }}
           </strong>
-          <p>登录结果会自动保存到账号管理。</p>
+          <p>新账号登录后先核验账单。订阅付款满 7 天且仍有效时，自动提取 Key 并查询额度。</p>
         </div>
         <button type="button" class="start-button" :disabled="!!disabledReason" aria-describedby="start-status"
           :title="disabledReason || undefined" @click="startLogin">开始登录</button>

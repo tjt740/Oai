@@ -9,6 +9,7 @@ from curl_cffi.requests import Session
 from services.proxy_service import proxy_settings
 
 
+ACCOUNT_CHECK_URL = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
 TRANSACTION_HISTORY_URL = "https://chatgpt.com/backend-api/payments/transaction-history"
 _ZERO_DECIMAL_CURRENCIES = {
     "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF",
@@ -89,6 +90,40 @@ class OpenAIBillingService:
             "_kind": "credit" if product_type == "credits" else "subscription",
         }
 
+    @staticmethod
+    def _subscription(session, headers: dict, account_id: str, payment: dict | None) -> dict:
+        """A paid transaction can outlive the subscription. Check the same workspace."""
+        unknown = {"subscription_active": None, "subscription_expires_at": None}
+        if not payment:
+            return unknown
+        try:
+            response = session.get(ACCOUNT_CHECK_URL, headers=headers, timeout=20)
+            if response.status_code != 200:
+                return {**unknown, "subscription_error": f"订阅有效期查询失败（HTTP {response.status_code}）"}
+            accounts = response.json()["accounts"]
+            current = next(row for row in accounts.values()
+                           if (row.get("account") or {}).get("account_id") == account_id)
+            profile = current["account"]
+            entitlement = current["entitlement"]
+            active = entitlement.get("has_active_subscription")
+            expiry = _paid_timestamp(entitlement.get("expires_at"))
+            if (active is False or profile.get("is_deactivated")
+                    or _clean(profile.get("plan_type")).lower() == "free"
+                    or (expiry and expiry <= datetime.now(timezone.utc))):
+                active = False
+            elif active is not True or not expiry:
+                return {**unknown, "subscription_error": "未能确认当前订阅有效期"}
+            elif entitlement.get("is_active_subscription_gratis") or entitlement.get("is_delinquent"):
+                active = False
+            elif not payment.get("plan") or _clean(entitlement.get("subscription_plan")).lower() != payment["plan"].lower():
+                return {**unknown, "subscription_error": "当前订阅与付款套餐不一致"}
+            return {
+                "subscription_active": active,
+                "subscription_expires_at": expiry.isoformat() if expiry else None,
+            }
+        except Exception:
+            return {**unknown, "subscription_error": "未能核实该账号的订阅有效期"}
+
     def query(self, account: dict[str, Any]) -> dict[str, Any]:
         access_token = _clean(account.get("access_token"))
         account_id = _clean(account.get("account_id") or account.get("user_id"))
@@ -154,6 +189,7 @@ class OpenAIBillingService:
             return {
                 "latest_subscription": public(latest_subscription),
                 "latest_credit": public(latest_credit),
+                **self._subscription(session, headers, account_id, latest_subscription),
                 "checked_at": datetime.now(timezone.utc).isoformat(),
             }
         finally:

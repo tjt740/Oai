@@ -23,7 +23,7 @@ def query_and_save(access_token: str) -> dict:
     if account is None or account.get("login_failed"):
         raise OpenAIBillingError("账号不存在或登录未成功，无法核验账单")
     result = openai_billing_service.query(account)
-    account_service.update_account(account["access_token"], {"recharge_info": result}, True)
+    account_service.update_account(account["access_token"], {"recharge_info": result}, True, retain=True)
     return result
 
 

@@ -22,7 +22,9 @@ const hint = computed(() => {
     const when = row.claimed_at ? new Date(row.claimed_at).toLocaleString() : ''
     return `${row.claimed_by || '管理员'} 于 ${when} 标记已领取，点击撤销`
   }
-  const reason = row.claim_status === 'unclaimed' ? '暂无核验充值时间' : '预计可领时间 ' + accountClaimTimeText(row)
+  const reason = row.claim_status === 'unclaimed' ? '暂无核验充值时间'
+    : row.deferred_key && row.claim_available_at == null ? '当前订阅已失效或有效期未核实'
+    : '预计可领时间 ' + accountClaimTimeText(row)
   return reason + '，点击标记已领取'
 })
 </script>

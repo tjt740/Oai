@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 import api.accounts as accounts_api
 from api.accounts import _account_for_api
-from services.openai_api_key_service import OpenAIRateLimitError
 
 
 class AccountApiSerializationTest(unittest.TestCase):
@@ -58,7 +57,7 @@ class RechargeInfoApiTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), result)
-        update_account.assert_called_once_with("account-token", {"recharge_info": result}, True)
+        update_account.assert_called_once_with("account-token", {"recharge_info": result}, True, retain=True)
 
 
 class AutoExtractRequirementTest(unittest.TestCase):
@@ -88,69 +87,24 @@ class AutoExtractRequirementTest(unittest.TestCase):
         self.assertIn("请先无头登录", response.json()["detail"]["error"])
         update.assert_not_called()
 
-    def test_scheduler_disables_invalid_auto_extract_flag(self) -> None:
-        with patch.object(
-            accounts_api.account_service, "list_accounts", return_value=[self.account]
-        ), patch.object(
-            accounts_api.openai_api_key_service, "_record", return_value={"auto_extract": True}
-        ), patch.object(accounts_api.openai_api_key_service, "_update") as update:
-            counts = accounts_api.openai_api_key_service.run_auto_once()
-
-        self.assertEqual(counts["skipped"], 1)
-        self.assertEqual(counts["errors"], 0)
-        self.assertEqual(update.call_args.args[1]["auto_extract"], False)
-
-    def test_scheduler_refreshes_balance_without_auto_key_extraction(self) -> None:
-        record = {"platform_refresh_token": "platform-refresh", "auto_extract": False}
-        with patch.object(
-            accounts_api.account_service, "list_accounts", return_value=[self.account]
-        ), patch.object(
-            accounts_api.openai_api_key_service, "_record", return_value=record
-        ), patch.object(
-            accounts_api.openai_api_key_service, "refresh", return_value={"created": False}
-        ) as refresh, patch.object(
-            accounts_api.openai_api_key_service, "extract"
-        ) as extract:
-            counts = accounts_api.openai_api_key_service.run_auto_once()
-
-        self.assertEqual(counts["checked"], 1)
-        self.assertEqual(counts["errors"], 0)
-        refresh.assert_called_once_with(self.account)
+    def test_headless_auto_setup_checks_billing_without_extracting(self):
+        logged_in = {**self.account, "access_token": "new-token", "deferred_key": True}
+        with (
+            patch.object(accounts_api, "require_admin"),
+            patch.object(accounts_api.account_service, "get_account", return_value=self.account),
+            patch.object(accounts_api, "_headless_reauthorize", return_value=logged_in),
+            patch.object(accounts_api.recharge_automation, "schedule") as schedule,
+            patch.object(accounts_api.openai_api_key_service, "extract") as extract,
+            patch.object(accounts_api.openai_api_key_service, "set_auto", return_value={}) as enable,
+        ):
+            res = self.client.post("/api/accounts/openai-api-key/auto", json={
+                "access_token": "account-token", "password": "not-saved", "enabled": True,
+            })
+        self.assertEqual(res.status_code, 200)
+        schedule.assert_called_once_with("new-token")
+        enable.assert_called_once_with(logged_in, True)
         extract.assert_not_called()
-
-    def test_scheduler_still_extracts_key_when_explicitly_enabled(self) -> None:
-        record = {"platform_refresh_token": "platform-refresh", "auto_extract": True}
-        with patch.object(
-            accounts_api.account_service, "list_accounts", return_value=[self.account]
-        ), patch.object(
-            accounts_api.openai_api_key_service, "_record", return_value=record
-        ), patch.object(
-            accounts_api.openai_api_key_service, "extract", return_value={"created": True}
-        ) as extract, patch.object(
-            accounts_api.openai_api_key_service, "refresh"
-        ) as refresh:
-            counts = accounts_api.openai_api_key_service.run_auto_once()
-
-        self.assertEqual(counts["checked"], 1)
-        self.assertEqual(counts["created"], 1)
-        extract.assert_called_once_with(self.account)
-        refresh.assert_not_called()
-    def test_scheduler_stops_after_rate_limit(self) -> None:
-        rows = [self.account, {"email": "second@example.test", "access_token": "second-token"}]
-        with patch.object(
-            accounts_api.account_service, "list_accounts", return_value=rows
-        ), patch.object(
-            accounts_api.openai_api_key_service, "_record",
-            side_effect=[{"platform_refresh_token": "one"}, {"platform_refresh_token": "two"}]
-        ), patch.object(
-            accounts_api.openai_api_key_service, "refresh",
-            side_effect=OpenAIRateLimitError("API 余额读取失败", 120)
-        ) as refresh:
-            counts = accounts_api.openai_api_key_service.run_auto_once()
-
-        self.assertEqual(counts["checked"], 1)
-        self.assertEqual(counts["errors"], 1)
-        refresh.assert_called_once_with(self.account)
+        self.assertNotIn("not-saved", res.text)
 
 
 class HeadlessReauthorizeTest(unittest.TestCase):
@@ -224,7 +178,7 @@ class AccountImportTest(unittest.TestCase):
         app.include_router(accounts_api.create_router())
         self.client = TestClient(app)
         self.billing_schedule = patch.object(accounts_api.recharge_automation, "schedule").start()
-        self.api_key_schedule = patch.object(accounts_api.api_key_automation, "schedule").start()
+        self.extract = patch.object(accounts_api.openai_api_key_service, "extract").start()
         self.addCleanup(patch.stopall)
 
     def test_failed_login_is_listed_without_remote_refresh_or_key_import(self) -> None:
@@ -255,7 +209,7 @@ class AccountImportTest(unittest.TestCase):
         refresh_accounts.assert_not_called()
         import_credentials.assert_not_called()
         self.billing_schedule.assert_not_called()
-        self.api_key_schedule.assert_not_called()
+        self.extract.assert_not_called()
 
     def test_failed_login_is_excluded_from_manual_refresh(self) -> None:
         with patch.object(
@@ -297,7 +251,7 @@ class AccountImportTest(unittest.TestCase):
         refresh_accounts.assert_not_called()
         import_credentials.assert_not_called()
         self.billing_schedule.assert_not_called()
-        self.api_key_schedule.assert_not_called()
+        self.extract.assert_not_called()
 
     def test_overwrite_duplicate_replaces_old_token(self) -> None:
         existing = {"email": "person@example.test", "access_token": "old-token", "type": "Plus"}
@@ -320,7 +274,7 @@ class AccountImportTest(unittest.TestCase):
         self.assertEqual(add_items.call_args.args[0][0]["access_token"], "new-token")
         delete_accounts.assert_called_once_with(["old-token"], return_items=False, archive=False)
         self.billing_schedule.assert_called_once_with("new-token")
-        self.api_key_schedule.assert_called_once_with("new-token")
+        self.extract.assert_not_called()
 
 
 if __name__ == "__main__":

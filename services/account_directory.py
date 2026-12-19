@@ -65,6 +65,9 @@ def directory_sort_value(item: dict, summary: dict, field: AccountSortField) -> 
         expiry = directory_timestamp(summary.get("key_expires_at"))
         return math.inf if expiry is None and summary.get("key_never_expires") else expiry
 
+    if field != "recharge_time" and item.get("deferred_key"):
+        deadline = subscription_deadline(item.get("recharge_info"))
+        return deadline - CLAIM_WAIT_SECONDS if deadline else None
     # The claim deadline adds seven days to the last payment for every row.
     # Subtracting the same current time for the countdown also preserves order.
     return latest_payment(item)
@@ -79,9 +82,30 @@ def latest_payment(item: dict) -> float | None:
     return max((stamp for stamp in times if stamp is not None), default=None)
 
 
+def subscription_deadline(info: dict | None) -> float | None:
+    payment = info.get("latest_subscription") if isinstance(info, dict) else None
+    if not isinstance(payment, dict) or payment.get("status") != "paid":
+        return None
+    paid = directory_timestamp(payment.get("paid_at"))
+    return paid + CLAIM_WAIT_SECONDS if paid and math.isfinite(paid) else None
+
+
+def subscription_current(info: dict | None, now: float) -> bool:
+    if not isinstance(info, dict) or info.get("subscription_active") is not True:
+        return False
+    expiry = directory_timestamp(info.get("subscription_expires_at"))
+    return bool(expiry and math.isfinite(expiry) and expiry > now)
+
+
 def claim_state(item: dict, now: float) -> tuple[ClaimStatus, float | None]:
-    paid = latest_payment(item)
-    deadline = paid + CLAIM_WAIT_SECONDS if paid is not None else None
+    if item.get("deferred_key"):
+        info = item.get("recharge_info")
+        deadline = subscription_deadline(info)
+        if not item.get("claimed_at") and deadline and not subscription_current(info, now):
+            return "unavailable", None
+    else:
+        paid = latest_payment(item)
+        deadline = paid + CLAIM_WAIT_SECONDS if paid is not None else None
     if item.get("claimed_at"):
         return "claimed", deadline
     if deadline is None:

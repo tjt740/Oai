@@ -35,7 +35,7 @@ class BatchImportTests(unittest.TestCase):
         self.credentials = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'import_credentials'))
         self.auto_extract = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'set_auto'))
         self.billing = self.stack.enter_context(patch.object(batch_import.recharge_automation, 'query_and_save', return_value={}))
-        self.api_keys = self.stack.enter_context(patch.object(batch_import.api_key_automation, 'extract_and_save', return_value={}))
+        self.api_keys = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'extract', return_value={}))
         app = FastAPI()
         app.include_router(batch_login.create_router())
         app.include_router(accounts.create_router())
@@ -83,7 +83,7 @@ class BatchImportTests(unittest.TestCase):
         self.assertEqual(self.credentials.call_count,1)
         self.assertEqual(self.billing.call_count,1)
         self.billing.assert_called_once_with('fixture-token')
-        self.api_keys.assert_called_once_with('fixture-token')
+        self.api_keys.assert_not_called()
 
     def test_failed_retry_keeps_good_account_and_success_promotes_same_identity(self):
         failed={'email':'UPPER@example.test','ok':False,'error':'fixture','attempted_at':1}
@@ -156,14 +156,28 @@ class BatchImportTests(unittest.TestCase):
             'platform_access_token': 'platform-access', 'platform_refresh_token': 'platform-refresh',
         }
         batch_import.persist_login_result(result, 'Tester')
-        self.credentials.assert_called_once_with(result)
-        self.auto_extract.assert_called_once_with(result, True)
-        self.api_keys.assert_called_once_with('auto-key-token')
+        self.credentials.assert_called_once_with(result, deferred=True)
+        self.auto_extract.assert_not_called()
+        self.api_keys.assert_not_called()
+        self.billing.assert_called_once_with('auto-key-token')
+        self.assertTrue(self.service.get_account('auto-key-token')['deferred_key'])
 
-    def test_api_key_failure_does_not_undo_successful_import(self):
-        self.api_keys.side_effect = RuntimeError('platform unavailable')
-        result = {'email': 'key@example.test', 'ok': True, 'access_token': 'key-token'}
-        batch_import.persist_login_result(result, 'Tester')
-        self.assertTrue(result['imported'])
-        self.assertIn('platform unavailable', result['api_key_error'])
-        self.assertIsNotNone(self.service.get_account('key-token'))
+    def test_existing_account_keeps_original_policy_on_relogin(self):
+        self.storage.save_accounts([{'email': 'old@example.test', 'access_token': 'previous'}])
+        restored = AccountService(self.storage)
+        with patch.object(batch_import, 'account_service', restored), patch.object(restored, 'fetch_remote_info'):
+            result = {'email': 'old@example.test', 'ok': True, 'access_token': 'new', 'platform_access_token': 'p'}
+            batch_import.persist_login_result(result)
+        self.credentials.assert_called_once_with(result, deferred=False)
+        self.assertFalse(restored.get_account('new').get('deferred_key'))
+        self.api_keys.assert_not_called()
+
+    def test_import_policy_survives_token_rotation_and_rejects_client_overrides(self):
+        self.storage.save_accounts([{'email': 'old@example.test', 'access_token': 'previous'}])
+        restored = AccountService(self.storage)
+        restored.add_account_items([
+            {'email':'old@example.test','access_token':'new','deferred_key':True},
+            {'email':'fresh@example.test','access_token':'fresh','deferred_key':False},
+        ])
+        self.assertFalse(restored.get_account('new')['deferred_key'])
+        self.assertTrue(AccountService(self.storage).get_account('fresh')['deferred_key'])

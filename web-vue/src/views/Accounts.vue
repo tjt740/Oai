@@ -670,6 +670,7 @@
           </SurfaceBox>
         </div>
         <p v-if="rechargeResult" class="text-xs text-muted-foreground">
+          <span class="block mb-2">{{ subscriptionValidityText(rechargeResult) }}</span>
           查询时间：{{ formatRechargeTime(rechargeResult.checked_at) }}
         </p>
       </ModalBody>
@@ -694,7 +695,7 @@
       />
       <ModalBody density="compact" class="space-y-4">
         <SurfaceBox tone="muted" density="compact" wrap>
-          登录信息仅用于本次获取 Platform 授权，不会保存。成功后自动更新当前账号并提取 API Key{{ headlessEnableAuto ? '，然后开启每 6 小时自动提取' : '' }}。
+          登录信息仅用于本次获取 Platform 授权，不会保存。{{ headlessEnableAuto ? '登录后先核验账单，订阅付款满 7 天且仍有效时自动提取 Key 并查询额度。' : '本次将立即手动提取 API Key 并查询额度。' }}
         </SurfaceBox>
         <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <label class="block text-xs">
@@ -725,7 +726,7 @@
         <Button size="sm" variant="primary"
           :disabled="Boolean(apiKeyBusyId) || (!headlessLoginForm.password.trim() && !headlessLoginForm.otp_url.trim())"
           @click="startHeadlessLogin">
-          {{ apiKeyBusyId ? '正在无头登录并提取…' : headlessEnableAuto ? '登录并开启自动提取' : '开始登录并提取' }}
+          {{ apiKeyBusyId ? '正在处理…' : headlessEnableAuto ? '登录并开启自动提取' : '开始登录并提取' }}
         </Button>
       </ModalFooter>
     </ModalShell>
@@ -788,6 +789,7 @@ import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import { accountsApi, type Account, type OpenAIHeadlessLoginCredentials, type RechargeInfo } from '@/api/accounts'
 import AccountResults from './accounts/AccountResults.vue'
+import { subscriptionValidityText } from './accounts/viewUtils'
 import { claimOptions, provideClaimActions } from './accounts/accountClaims'
 import AccountDirectoryFilters from './accounts/AccountDirectoryFilters.vue'
 import AccountExport from './accounts/AccountExport.vue'
@@ -1249,18 +1251,20 @@ async function startHeadlessLogin() {
   }
   apiKeyBusyId.value = item.id
   try {
-    await performOpenAIAPIKeyExtraction(item, credentials)
     if (enableAuto) {
-      await accountsApi.setOpenAIAPIKeyAuto(item.id, true)
-      toast.success('Platform 授权完成，自动提取已开启，每 6 小时检查一次')
+      await accountsApi.setOpenAIAPIKeyAuto(item.id, true, credentials)
+      toast.success('已开启自动提取，订阅付款满 7 天后会再次核验有效期')
       await loadData({ silentErrorToast: true })
+    }
+    else {
+      await performOpenAIAPIKeyExtraction(item, credentials)
     }
     clearHeadlessLogin()
   }
   catch (error) {
     toast.error(
       errorMessage(error, '请检查登录信息、二次验证和网络代理后重试'),
-      enableAuto ? '登录、提取或自动开启未完成' : '无头登录或 Key 提取失败',
+      enableAuto ? '登录或开启自动提取失败' : '无头登录或 Key 提取失败',
       8000,
     )
     await loadData({ silentErrorToast: true })
@@ -1280,7 +1284,7 @@ async function toggleOpenAIAPIKeyAuto(item: Account) {
   apiKeyAutoBusyId.value = item.id
   try {
     await accountsApi.setOpenAIAPIKeyAuto(item.id, enabled)
-    toast.success(enabled ? '已开启自动提取，每 6 小时检查一次' : '已关闭自动提取')
+    toast.success(enabled ? '已开启自动提取，订阅付款满 7 天且仍有效时执行' : '已关闭自动提取')
     await loadData({ silentErrorToast: true })
   }
   catch (error) {

@@ -642,6 +642,8 @@ class AccountService:
                 return dict(existing)
             error = re.sub(r"(?:https?|socks5h?)://\S+", "[链接已隐藏]", str(result.get("error") or "登录失败"))[:1000]
             current = dict(existing)
+            if not existing:
+                current["deferred_key"] = True
             current.update(email=email, last_login_at=attempted_at, last_login_error="" if ok else error)
             if ok:
                 for field in ("account_id", "proxy", "login_ip", "login_socks5", "login_ip_source", "login_network_at", "session_token", "cookie_header"):
@@ -699,16 +701,25 @@ class AccountService:
         with self._lock:
             added = 0
             skipped = 0
+            by_email = {
+                row["email"].strip().casefold(): row
+                for row in self._accounts.values() if isinstance(row.get("email"), str) and row["email"].strip()
+            }
             for access_token, payload in deduped.items():
                 current = self._accounts.get(access_token)
                 if current is None:
                     added += 1
-                    current = {"created_at": self._now(), "created_by_admin": payload.get("created_by_admin", "系统")}
+                    email = str(payload.get("email") or "").strip().casefold()
+                    # A replacement login must retain the original account's policy.
+                    previous = by_email.get(email)
+                    current = {"created_at": self._now(), "created_by_admin": payload.get("created_by_admin", "系统"),
+                               "deferred_key": previous is None or bool(previous.get("deferred_key"))}
                 else:
                     skipped += 1
                 incoming = dict(payload)
                 # Imported copies must never inherit an archived record's identity.
                 incoming.pop("profile_id", None)
+                incoming.pop("deferred_key", None)
                 incoming.pop("created_by_admin", None)
                 if not incoming.get("created_at"):
                     incoming.pop("created_at", None)

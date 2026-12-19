@@ -63,7 +63,9 @@
           <div v-if="item.openai_api_key?.credit_expires_at"><dt>余额有效期</dt><dd>{{ openAIAPIKeyCreditExpiryText(item) }}</dd></div>
           <div><dt>API 总额度</dt><dd :class="{ 'ac-granted': item.openai_api_key?.total_granted != null }">{{ openAIAPIKeyBalanceText(item, 'total_granted') }}</dd></div>
           <div><dt>本月 API 用量</dt><dd :class="{ 'ac-used': item.openai_api_key?.total_used != null }">{{ openAIAPIKeyBalanceText(item, 'total_used') }}</dd></div>
-          <div><dt>自动提取</dt><dd>{{ item.openai_api_key?.auto_extract ? '已开启' : '已关闭' }}</dd></div>
+          <div v-if="item.deferred_key"><dt>自动提取</dt><dd>{{ item.openai_api_key?.auto_extract ? '订阅满 7 天后复核' : '已关闭' }}</dd></div>
+          <div v-else><dt>自动查询</dt><dd>倒计时结束后只查额度</dd></div>
+          <div v-if="item.deferred_key || item.recharge_info?.subscription_active != null"><dt>订阅状态</dt><dd>{{ subscriptionValidityText(item.recharge_info) }}</dd></div>
         </dl>
         <p v-if="item.openai_api_key?.last_error" class="ac-note" data-tone="abnormal">{{ item.openai_api_key.last_error }}</p>
       </div>
@@ -105,7 +107,7 @@ import AccountTag from './AccountTag.vue'
 import {
   accountCreatedText, accountPrimaryText, accountProxyText,
   accountTokenPreview, accountTypeText, statusText, openAIAPIKeyBalanceText, openAIAPIKeyCreditExpiryText,
-  openAIAPIKeyExpiryText, statusCategory, statusRawError, statusReason,
+  openAIAPIKeyExpiryText, subscriptionValidityText, statusCategory, statusRawError, statusReason,
 } from './viewUtils'
 
 const props = defineProps<{

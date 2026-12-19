@@ -35,7 +35,6 @@ from services.openai_api_key_service import (
 )
 from services.openai_billing_service import OpenAIBillingError, openai_billing_service
 from services import recharge_automation
-from services import api_key_automation
 
 
 class DirectoryFilters(BaseModel):
@@ -122,8 +121,7 @@ class AccountAPIKeyRequest(BaseModel):
     proxy: str = ""
 
 
-class AccountAPIKeyAutoRequest(BaseModel):
-    access_token: str = ""
+class AccountAPIKeyAutoRequest(AccountAPIKeyRequest):
     enabled: bool = False
 
 
@@ -414,7 +412,8 @@ def _accounts_page(query: DirectoryQuery) -> dict[str, Any]:
     start = (query.page - 1) * query.page_size
     page_rows = filtered[start:start + query.page_size]
     if pending is None:
-        pending = [row["claim_available_at"] for row in page_rows if row["claim_status"] == "unavailable"]
+        pending = [row["claim_available_at"] for row in page_rows
+                   if row["claim_status"] == "unavailable" and row["claim_available_at"] is not None]
     return {
         "items": [_account_for_api(item, summary=summaries.get(account_identity(item), empty_summary))
                   for item in page_rows],
@@ -716,6 +715,7 @@ def create_router() -> APIRouter:
                 duplicate_skipped += 1
                 continue
             cleaned = dict(item)
+            cleaned.pop("recharge_info", None)
             # Manual claim records may only be set by the administrator action.
             for key in ("claim_status", "claim_available_at", "claimed_at", "claimed_by"):
                 cleaned.pop(key, None)
@@ -777,7 +777,8 @@ def create_router() -> APIRouter:
             result = account_service.add_accounts(tokens, return_items=body.return_items, created_by_admin=creator)
         result["skipped"] = int(result.get("skipped") or 0) + duplicate_skipped
         for credential_payload in credential_payloads:
-            openai_api_key_service.import_credentials(credential_payload)
+            saved = account_service.get_account(_account_payload_token(credential_payload))
+            openai_api_key_service.import_credentials(credential_payload, deferred=bool(saved and saved.get("deferred_key")))
         if replaced_tokens:
             # Re-authentication replaces the ChatGPT token, not the logical
             # account. Keep the independent Platform/API-key archive intact.
@@ -804,7 +805,6 @@ def create_router() -> APIRouter:
             }
         for token in refresh_tokens:
             recharge_automation.schedule(token)
-            api_key_automation.schedule(token)
         return response
 
     @router.delete("/api/accounts")
@@ -914,6 +914,9 @@ def create_router() -> APIRouter:
         account = account_service.get_account(token) if token else None
         if account is None:
             raise HTTPException(status_code=404, detail={"error": "account not found"})
+        if body.enabled and (body.password.strip() or body.otp_url.strip()):
+            account = await run_in_threadpool(_headless_reauthorize, account, body)
+            recharge_automation.schedule(account["access_token"])
         try:
             item = await run_in_threadpool(openai_api_key_service.set_auto, account, body.enabled)
         except OpenAIAPIKeyError as exc:

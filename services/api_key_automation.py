@@ -1,57 +1,34 @@
-"""Extract an OpenAI API key once after importing Platform credentials."""
+"""Decide when a saved account can use the automatic Key and balance workflow."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
-
-from services.account_service import account_service
-from services.openai_api_key_service import OpenAIAPIKeyError, openai_api_key_service
+from services.account_directory import CLAIM_WAIT_SECONDS, directory_timestamp, latest_payment, subscription_deadline
 
 
-_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="api-key-import")
-_pending: set[str] = set()
-_lock = Lock()
-
-
-def extract_and_save(access_token: str) -> dict:
-    token = str(access_token or "").strip()
-    if not token:
-        raise OpenAIAPIKeyError("账号缺少登录凭证，无法提取 API Key")
-    account = account_service.get_account(token)
-    if account is None or account.get("login_failed"):
-        raise OpenAIAPIKeyError("账号不存在或登录未成功，无法提取 API Key")
-    # The service reads Platform credentials from its encrypted archive and
-    # persists only the resulting key record; do not return it in login tasks.
-    return openai_api_key_service.extract(account)
-
-
-def _run_scheduled(token: str) -> None:
-    try:
-        extract_and_save(token)
-    except Exception:
-        # Extraction errors are recorded by OpenAIAPIKeyService. The account
-        # import stays successful and the row action can be used to retry.
-        pass
-    finally:
-        with _lock:
-            _pending.discard(token)
-
-
-def schedule(access_token: str) -> bool:
-    token = str(access_token or "").strip()
-    if not token:
+def due_for_check(account: dict, record: dict, now: float, refresh_seconds: int) -> bool:
+    if account.get("login_failed") or account.get("status") == "禁用":
         return False
-    with _lock:
-        if token in _pending:
+    if not (record.get("platform_access_token") or record.get("platform_refresh_token")):
+        return False
+    if (directory_timestamp(record.get("auto_retry_at")) or 0) > now:
+        return False
+    if account.get("deferred_key"):
+        if not record.get("auto_extract"):
             return False
-        _pending.add(token)
-    try:
-        _executor.submit(_run_scheduled, token)
-    except RuntimeError:
-        with _lock:
-            _pending.discard(token)
+        # Missing billing data may be retried, but never authorizes a Key.
+        info = account.get("recharge_info")
+        due = subscription_deadline(info)
+        if due is None:
+            checked = directory_timestamp(info.get("checked_at")) if isinstance(info, dict) else None
+            return not checked or checked + refresh_seconds <= now
+    else:
+        # Existing accounts keep the original countdown and never create a Key.
+        paid = latest_payment(account)
+        if not paid:
+            return False
+        due = paid + CLAIM_WAIT_SECONDS
+    if now < due:
         return False
-    return True
-
-
-__all__ = ["extract_and_save", "schedule"]
+    if account.get("deferred_key") and not record.get("api_key"):
+        return True
+    checked = directory_timestamp(record.get("last_checked_at")) or 0
+    return checked < due or now - checked >= refresh_seconds

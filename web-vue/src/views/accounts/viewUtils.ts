@@ -273,7 +273,17 @@ export function accountRechargeTimeText(item: Account): string {
   return timestamp === null ? '未核验' : formatAccountDate(Math.floor(timestamp / 1000))
 }
 
+export function subscriptionValidityText(info: Account['recharge_info']): string {
+  if (info?.subscription_error) return info.subscription_error
+  if (info?.subscription_active === false) return '当前无有效付费订阅'
+  const expiry = Date.parse(info?.subscription_expires_at || '')
+  if (!info?.subscription_active || !Number.isFinite(expiry)) return '订阅有效期未核实'
+  if (expiry <= Date.now()) return '订阅已到期'
+  return '订阅有效至 ' + formatAccountDate(Math.floor(expiry / 1000))
+}
+
 export function accountClaimTimeText(item: Account): string {
+  if (item.deferred_key && item.claim_available_at === null && item.recharge_info?.subscription_active === false) return '订阅已失效'
   const timestamp = accountClaimTimestamp(item)
   return timestamp === null ? '未核验' : formatAccountDate(Math.floor(timestamp / 1000))
 }

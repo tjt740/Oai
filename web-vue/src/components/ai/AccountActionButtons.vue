@@ -70,7 +70,7 @@ const menuItems = computed<ActionMenuItem[]>(() => [
         : props.item.openai_api_key?.has_platform_credentials ? '提取 API Key' : '无头登录并提取 Key',
     disabled: actionBusy.value,
   },
-  {
+  ...(props.item.deferred_key ? [{
     key: 'toggle-api-key-auto',
     label: props.updatingApiKeyAuto
       ? '正在设置...'
@@ -78,7 +78,7 @@ const menuItems = computed<ActionMenuItem[]>(() => [
         ? '关闭自动提取 Key'
         : props.item.openai_api_key?.has_platform_credentials ? '开启自动提取 Key' : '无头登录并开启自动提取',
     disabled: actionBusy.value,
-  },
+  }] : []),
 ])
 
 function handleSelect(key: string) {

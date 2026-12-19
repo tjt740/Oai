@@ -13,7 +13,11 @@ from typing import Any, Callable
 
 from curl_cffi.requests import Session
 
+from services import recharge_automation
+from services.account_directory import subscription_current, subscription_deadline
+from services.account_events import account_events
 from services.account_service import account_service
+from services.api_key_automation import due_for_check
 from services.config import DATA_DIR
 from services.json_file import read_json_object, write_json_file
 from services.proxy_service import proxy_settings
@@ -209,7 +213,7 @@ class OpenAIAPIKeyService:
             self._write(records)
             return record
 
-    def import_credentials(self, account: dict[str, Any]) -> None:
+    def import_credentials(self, account: dict[str, Any], *, deferred: bool = False) -> None:
         identity = account_identity(account)
         if not identity:
             return
@@ -232,9 +236,13 @@ class OpenAIAPIKeyService:
             patch["platform_refresh_token"] = refresh_token
         if id_token:
             patch["platform_id_token"] = id_token
-        record = self._update(identity, patch)
-        if "auto_extract" not in record:
-            self._update(identity, {"auto_extract": False})
+        with self._lock:
+            existing = self._record(account)
+            if deferred and (access_token or refresh_token):
+                if not (existing.get("platform_access_token") or existing.get("platform_refresh_token")):
+                    patch["auto_extract"] = True
+                patch["auto_retry_at"] = None
+            self._update(identity, patch)
 
     def remove_credentials(self, account: dict[str, Any]) -> None:
         identity = account_identity(account)
@@ -328,7 +336,7 @@ class OpenAIAPIKeyService:
         record = self._record(account)
         if enabled and not any(_clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")):
             raise OpenAIAPIKeyError("请先无头登录获取 Platform 授权，再开启自动提取")
-        patch: dict[str, Any] = {"auto_extract": bool(enabled)}
+        patch: dict[str, Any] = {"auto_extract": bool(enabled), "auto_retry_at": None}
         if not record:
             patch.update({"email": _clean(account.get("email")).lower(), "user_id": _clean(account.get("user_id"))})
         updated = self._update(identity, patch)
@@ -617,44 +625,70 @@ class OpenAIAPIKeyService:
                 if callable(close):
                     close()
 
-    def run_auto_once(self) -> dict[str, int]:
-        """Refresh real balances for authorized accounts; key creation remains opt-in."""
+    def run_auto_once(self, stop_event: threading.Event | None = None) -> dict[str, int]:
+        """Check due accounts. Only new, verified subscriptions may create a Key."""
         counts = {"checked": 0, "created": 0, "errors": 0, "skipped": 0}
         accounts = account_service.list_accounts()
         if self.rate_limit_remaining():
             counts["skipped"] = len(accounts)
             return counts
-        now = time.time()
+        with self._lock:
+            records = self._read()
         for account in accounts:
-            record = self._record(account)
-            has_credentials = any(
-                _clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")
-            )
-            if not has_credentials:
-                if record.get("auto_extract"):
-                    self._update(account_identity(account), {
-                        "auto_extract": False,
-                        "status": "missing_credentials",
-                        "last_error": "请先无头登录获取 Platform 授权，再开启自动提取",
-                    })
+            if (stop_event and stop_event.is_set()) or self.rate_limit_remaining():
+                break
+            identity = account_identity(account)
+            record = records.get(identity) or {}
+            if not due_for_check(account, record, time.time(), AUTO_REFRESH_SECONDS):
                 counts["skipped"] += 1
                 continue
-            last_checked = _parse_timestamp(record.get("last_checked_at")) or 0
-            if last_checked and now - last_checked < AUTO_REFRESH_SECONDS:
-                counts["skipped"] += 1
-                continue
-            counts["checked"] += 1
             try:
-                result = self.extract(account) if record.get("auto_extract") else self.refresh(account)
+                current = account_service.get_account(account["access_token"])
+                if not current or account_identity(current) != identity:
+                    counts["skipped"] += 1
+                    continue
+                record = self._record(current)
+                if not due_for_check(current, record, time.time(), AUTO_REFRESH_SECONDS):
+                    counts["skipped"] += 1
+                    continue
+                create_key = False
+                if current.get("deferred_key"):
+                    # A subscription may have ended or been renewed since login.
+                    billing = recharge_automation.query_and_save(current["access_token"])
+                    due = subscription_deadline(billing)
+                    now = time.time()
+                    if not due or due > now or not subscription_current(billing, now):
+                        if not due or due <= now:
+                            self._update(identity, {"auto_retry_at": now + AUTO_REFRESH_SECONDS})
+                        counts["skipped"] += 1
+                        continue
+                    current = account_service.get_account(current["access_token"])
+                    if (not current or account_identity(current) != identity or not current.get("deferred_key")
+                            or current.get("recharge_info") != billing or current.get("login_failed")
+                            or current.get("status") == "禁用"):
+                        counts["skipped"] += 1
+                        continue
+                    record = self._record(current)
+                    if not record.get("auto_extract"):
+                        counts["skipped"] += 1
+                        continue
+                    create_key = not record.get("api_key")
+                counts["checked"] += 1
+                result = self.extract(current) if create_key else self.refresh(current)
                 counts["created"] += int(bool(result.get("created")))
+                account_events.publish()
             except OpenAIRateLimitError as exc:
                 counts["errors"] += 1
-                logger.error({"event": "openai_balance_auto_refresh_rate_limited", "account": account_identity(account), "error": str(exc)[:300]})
+                logger.error({"event": "openai_balance_auto_refresh_rate_limited", "retry_after": exc.retry_after})
                 break
             except Exception as exc:
                 counts["errors"] += 1
-                logger.error({"event": "openai_balance_auto_refresh_failed", "account": account_identity(account), "error": str(exc)[:300]})
-            time.sleep(AUTO_ACCOUNT_DELAY_SECONDS)
+                if account_service.get_account(account["access_token"]) and self._record(account):
+                    self._update(identity, {"auto_retry_at": time.time() + 3600})
+                logger.error({"event": "openai_balance_auto_refresh_failed", "error_type": type(exc).__name__})
+            finally:
+                if stop_event:
+                    stop_event.wait(AUTO_ACCOUNT_DELAY_SECONDS)
         return counts
 
     def start_scheduler(self, stop_event: threading.Event) -> threading.Thread:
@@ -680,10 +714,12 @@ class OpenAIAPIKeyService:
         if stop_event.wait(60):
             return
         while not stop_event.is_set():
-            self.run_auto_once()
             self._wake.clear()
-            remaining = self.rate_limit_remaining()
-            delay = min(3600, max(1, remaining)) if remaining else 3600
+            try:
+                self.run_auto_once(stop_event)
+            except Exception as exc:
+                logger.error({"event": "auto_balance_check_failed", "error_type": type(exc).__name__})
+            delay = self.rate_limit_remaining() or 60
             deadline = time.monotonic() + delay
             while not stop_event.is_set() and time.monotonic() < deadline:
                 if self._wake.wait(timeout=min(5, max(0.1, deadline - time.monotonic()))):
