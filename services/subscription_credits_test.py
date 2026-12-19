@@ -151,3 +151,30 @@ class CreditClaimTests(TestCase):
         self.billing.assert_not_called()
         self.assertFalse(self.posts)
         self.browser.assert_not_called()
+
+    def test_invalidated_authorization_refreshes_once_before_claim(self):
+        self.service._update(self.identity, {"platform_refresh_token": "refresh-fixture"})
+        original = self.get
+        seen = []
+        def get(url, **kwargs):
+            seen.append(kwargs["headers"]["Authorization"])
+            return self.response({}, 401) if len(seen) == 1 else original(url, **kwargs)
+        self.session.get.side_effect = get
+        with patch.object(self.service, "_refresh_platform", return_value={"platform_access_token": "renewed-fixture"}) as renew:
+            self.assertEqual(self.run_claim()["status"], "active")
+            renew.assert_called_once()
+        self.assertEqual(seen[0], "Bearer platform-fixture")
+        self.assertEqual(seen[1], "Bearer renewed-fixture")
+        self.assertEqual(len(self.posts), 1)
+
+    def test_invalidated_claim_reuses_operation_id_and_does_not_loop(self):
+        self.service._update(self.identity, {"platform_refresh_token": "refresh-fixture"})
+        def post(url, **kwargs):
+            self.posts.append(dict(kwargs["json"]))
+            return self.response({}, 401)
+        self.session.post.side_effect = post
+        with patch.object(self.service, "_refresh_platform", return_value={"platform_access_token": "renewed-fixture"}) as renew:
+            with self.assertRaises(OpenAIAPIKeyError):self.run_claim()
+            renew.assert_called_once()
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.posts[0], self.posts[1])

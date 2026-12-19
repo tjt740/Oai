@@ -40,13 +40,20 @@ def activate(service, account, *, browser_factory=CreditBrowser):
             record, sensitive_id, org, _ = service._onboard(session, account)
             headers = {"Authorization": "Bearer " + record["platform_access_token"],
                        "ChatGPT-Account-ID": source, "Accept": "application/json"}
+            authorization_refreshed = False
 
             def call(path, *, body=None, token=None):
+                nonlocal authorization_refreshed
                 h = dict(headers)
                 if token:
                     h["OpenAI-Sentinel-Token"] = token
                 kwargs = dict(headers=h, timeout=30, allow_redirects=False)
                 response = session.get(ROOT + path, **kwargs) if body is None else session.post(ROOT + path, json=body, **kwargs)
+                if response.status_code == 401 and not authorization_refreshed and record.get("platform_refresh_token"):
+                    authorization_refreshed = True
+                    renewed = service._refresh_platform(session, account)
+                    headers["Authorization"] = h["Authorization"] = "Bearer " + renewed["platform_access_token"]
+                    response = session.get(ROOT + path, **kwargs) if body is None else session.post(ROOT + path, json=body, **kwargs)
                 if response.status_code not in (200, 201):
                     raise service._request_error(response, "订阅额度领取失败")
                 return service._response_json(response)
