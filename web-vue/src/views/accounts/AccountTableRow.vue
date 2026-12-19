@@ -48,9 +48,10 @@
         <button class="ac-icon ac-edit" :disabled="item.is_demo" aria-label="编辑账号" title="编辑账号"
           @click.stop="emit('edit', item)"><AccountIcon name="edit" /></button>
         <span v-if="item.openai_api_key?.has_key" class="ac-key-present">已有 Key</span>
+        <span v-else-if="item.login_failed" class="ac-key-present">登录失败</span>
         <button v-else type="button" class="ac-get-key" :aria-busy="extracting"
           :disabled="item.is_demo || keyBusy || rechargeBusy"
-          :title="item.openai_api_key?.has_platform_credentials ? '手动领取 API Key 并查询额度' : '登录获取 Platform 授权后领取 API Key'"
+          :title="item.openai_api_key?.has_platform_credentials ? '手动领取 API Key 并查询额度' : '检查已保存的 Platform 授权并领取 Key'"
           @click.stop="emit('extract', item)">
           <AccountIcon v-if="extracting" name="refresh" class="animate-spin" :size="13" />
           {{ extracting ? '领取中' : '领取 Key' }}

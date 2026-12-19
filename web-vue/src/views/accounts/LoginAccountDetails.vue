@@ -30,6 +30,10 @@
             <div><dt>出口 IP</dt><dd>{{ item.result?.login_ip || '未记录' }}</dd></div>
             <div><dt>导入情况</dt><dd>{{ importLabel(item) }}</dd></div>
           </dl>
+          <p v-if="item.result?.ok && item.result.platform_error" class="login-accounts__error">
+            ChatGPT 已登录。{{ platformAuthorizationMessage(item.result.platform_error) }}
+          </p>
+          <p v-else-if="item.result?.ok && (item.result.platform_access_token || item.result.platform_refresh_token)">本次已取得 Platform 授权。</p>
           <p v-if="item.result?.import_error" class="login-accounts__error">{{ item.result.import_error }}</p>
           <p v-if="item.state === 'failed'" class="login-accounts__error">{{ hideLinks(item.result?.error || '登录失败，未返回具体原因') }}</p>
           <p v-else-if="item.state === 'running'">正在处理，等待服务器返回结果。</p>
@@ -45,6 +49,7 @@
 import type { LoginTask } from '@/stores/batchLogin'
 import { hideLinks } from '@/lib/proxyDisplay'
 import AccountIcon from './AccountIcon.vue'
+import { platformAuthorizationMessage } from './keyAuthorization'
 import { importLabel, useBatchDetails, type Filter } from './batchDetails'
 const props = defineProps<{ task: LoginTask; filter: Filter }>()
 defineEmits<{ 'update:filter': [filter: Filter] }>()

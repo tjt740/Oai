@@ -69,7 +69,7 @@
               <dl>
                 <div><dt>账号密码</dt><dd><code>邮箱----密码</code></dd></div>
                 <div><dt>Hotmail 自动收码</dt><dd><code>邮箱----密码----<wbr>client_id----<wbr>refresh_token</code></dd>
-                  <dd>密码可留空，后两项须同时提供。</dd>
+                  <dd>后两项须同时提供。邮箱验证码可用于登录 ChatGPT，Platform 可能另需验证账号密码。</dd>
                 </div>
               </dl>
               <p>也支持 TOTP、收码 API、代理和 JSON 数组。</p>
@@ -167,7 +167,7 @@
           <strong id="start-status" role="status" :class="{ warning: disabledReason && input.trim() }">
             {{ disabledReason || `已识别 ${parsed.accounts.length} 个账号，可以开始登录` }}
           </strong>
-          <p>新账号登录后先核验账单。订阅付款满 7 天且仍有效时，自动提取 Key 并查询额度。</p>
+          <p>新账号登录后先核验账单。取得 Platform 授权后，订阅付款满 7 天且仍有效时，自动提取 Key 并查询额度。</p>
         </div>
         <button type="button" class="start-button" :disabled="!!disabledReason" aria-describedby="start-status"
           :title="disabledReason || undefined" @click="startLogin">开始登录</button>

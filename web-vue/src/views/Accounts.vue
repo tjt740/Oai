@@ -681,58 +681,6 @@
     </ModalShell>
 
     <ModalShell
-      :open="Boolean(headlessLoginAccount)"
-      max-width="38rem"
-      :z-index="150"
-      close-on-backdrop
-      @close="closeHeadlessLogin"
-    >
-      <ModalHeader
-        :title="headlessEnableAuto ? '无头登录并开启自动提取' : '无头登录并提取 Key'"
-        :subtitle="`${headlessLoginAccount?.email || ''} · 全程使用协议请求，不打开浏览器。`"
-        :close-disabled="Boolean(apiKeyBusyId)"
-        compact
-        @close="closeHeadlessLogin"
-      />
-      <ModalBody density="compact" class="space-y-4">
-        <SurfaceBox tone="muted" density="compact" wrap>
-          登录信息仅用于本次获取 Platform 授权，不会保存。{{ headlessEnableAuto ? '登录后先核验账单，订阅付款满 7 天且仍有效时自动提取 Key 并查询额度。' : '本次将立即手动提取 API Key 并查询额度。' }}
-        </SurfaceBox>
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <label class="block text-xs">
-            <span class="ui-field-label">账号密码</span>
-            <Input v-model="headlessLoginForm.password" block type="password" autocomplete="off"
-              placeholder="密码和收码 API 至少填写一个" :disabled="Boolean(apiKeyBusyId)" />
-          </label>
-          <label class="block text-xs">
-            <span class="ui-field-label">TOTP 密钥（可选）</span>
-            <Input v-model.trim="headlessLoginForm.totp_secret" block type="password" autocomplete="off"
-              placeholder="需要身份验证器时填写" :disabled="Boolean(apiKeyBusyId)" />
-          </label>
-          <label class="block text-xs md:col-span-2">
-            <span class="ui-field-label">收码 API（可选）</span>
-            <Input v-model.trim="headlessLoginForm.otp_url" block type="password" autocomplete="off"
-              placeholder="无密码登录或需要邮箱验证码时填写" :disabled="Boolean(apiKeyBusyId)" />
-          </label>
-          <label class="block text-xs md:col-span-2">
-            <span class="ui-field-label">登录代理（可选）</span>
-            <Input v-model.trim="headlessLoginForm.proxy" block autocomplete="off"
-              :placeholder="SOCKS5_PLACEHOLDER" :disabled="Boolean(apiKeyBusyId)" />
-            <span class="mt-1 block text-muted-foreground">支持 HTTP、SOCKS5；建议使用该账号上次登录的网络。</span>
-          </label>
-        </div>
-      </ModalBody>
-      <ModalFooter :bordered="false">
-        <Button size="sm" variant="outline" :disabled="Boolean(apiKeyBusyId)" @click="closeHeadlessLogin">取消</Button>
-        <Button size="sm" variant="primary"
-          :disabled="Boolean(apiKeyBusyId) || (!headlessLoginForm.password.trim() && !headlessLoginForm.otp_url.trim())"
-          @click="startHeadlessLogin">
-          {{ apiKeyBusyId ? '正在处理…' : headlessEnableAuto ? '登录并开启自动提取' : '开始登录并提取' }}
-        </Button>
-      </ModalFooter>
-    </ModalShell>
-
-    <ModalShell
       :open="Boolean(createdAPIKey)"
       max-width="42rem"
       :z-index="150"
@@ -788,7 +736,7 @@ import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
-import { accountsApi, type Account, type OpenAIHeadlessLoginCredentials, type RechargeInfo } from '@/api/accounts'
+import { accountsApi, type Account, type RechargeInfo } from '@/api/accounts'
 import AccountResults from './accounts/AccountResults.vue'
 import { subscriptionValidityText } from './accounts/viewUtils'
 import { claimOptions, provideClaimActions } from './accounts/accountClaims'
@@ -807,6 +755,7 @@ import { useBatchLoginStore } from '@/stores/batchLogin'
 import { storeToRefs } from 'pinia'
 import './accounts/accounts.css'
 import { useAccountsPage } from './accounts/useAccountsPage'
+import { keyActionAccount } from './accounts/keyAuthorization'
 import { accountSortOptions, initialSort, isSortField, reverseSort } from './accounts/accountSort'
 import { useAccountActionMenuRuntime } from './accounts/accountActionMenuRuntime'
 import { useToast } from '@/composables/useToast'
@@ -844,14 +793,6 @@ const rechargeAccount = ref('')
 const createdAPIKey = ref('')
 const createdAPIKeyAccount = ref('')
 const createdAPIKeyWarning = ref('')
-const headlessLoginAccount = ref<Account | null>(null)
-const headlessEnableAuto = ref(false)
-const headlessLoginForm = ref<OpenAIHeadlessLoginCredentials>({
-  password: '',
-  totp_secret: '',
-  otp_url: '',
-  proxy: '',
-})
 const {
   loading,
   listError,
@@ -1185,29 +1126,14 @@ async function copyAccountField(value: string, label: string) {
   }
 }
 
-function openHeadlessLogin(item: Account, enableAuto = false) {
-  headlessLoginAccount.value = item
-  headlessEnableAuto.value = enableAuto
-  headlessLoginForm.value = {
-    password: '',
-    totp_secret: '',
-    otp_url: '',
-    proxy: item.proxy?.includes('://') ? item.proxy : '',
-  }
+async function refreshKeyAccounts() {
+  await loadData({ silentErrorToast: true })
+  if (listError.value) throw new Error('读取账号授权状态失败，请稍后重试。')
+  return pagedAccounts.value
 }
 
-function clearHeadlessLogin() {
-  headlessLoginAccount.value = null
-  headlessEnableAuto.value = false
-  headlessLoginForm.value = { password: '', totp_secret: '', otp_url: '', proxy: '' }
-}
-
-function closeHeadlessLogin() {
-  if (!apiKeyBusyId.value) clearHeadlessLogin()
-}
-
-async function performOpenAIAPIKeyExtraction(item: Account, credentials?: OpenAIHeadlessLoginCredentials) {
-  const result = await accountsApi.extractOpenAIAPIKey(item.id, credentials)
+async function performOpenAIAPIKeyExtraction(item: Account) {
+  const result = await accountsApi.extractOpenAIAPIKey(item)
   if (result.apiKey) {
     createdAPIKey.value = result.apiKey
     createdAPIKeyAccount.value = item.email || item.id
@@ -1223,52 +1149,19 @@ async function performOpenAIAPIKeyExtraction(item: Account, credentials?: OpenAI
 }
 
 async function extractOpenAIAPIKey(item: Account) {
-  if (apiKeyBusyId.value) return
-  if (!item.openai_api_key?.has_platform_credentials) {
-    openHeadlessLogin(item)
-    return
-  }
+  if (item.is_demo || apiKeyBusyId.value || apiKeyAutoBusyId.value) return
   apiKeyBusyId.value = item.id
   try {
-    await performOpenAIAPIKeyExtraction(item)
+    const current = await keyActionAccount(item, refreshKeyAccounts)
+    if (!item.openai_api_key?.has_key && current.openai_api_key?.has_key) {
+      toast.success('该账号已有 Key，无需重复领取')
+      return
+    }
+    await performOpenAIAPIKeyExtraction(current)
   }
   catch (error) {
-    toast.error(errorMessage(error, '请重新协议登录后再试'), 'API Key 操作失败', 7000)
-    await loadData({ silentErrorToast: true })
-  }
-  finally {
-    apiKeyBusyId.value = ''
-  }
-}
-
-async function startHeadlessLogin() {
-  const item = headlessLoginAccount.value
-  if (!item || apiKeyBusyId.value) return
-  const enableAuto = headlessEnableAuto.value
-  const credentials = { ...headlessLoginForm.value }
-  if (!credentials.password.trim() && !credentials.otp_url.trim()) {
-    toast.warning('请输入账号密码或收码 API')
-    return
-  }
-  apiKeyBusyId.value = item.id
-  try {
-    if (enableAuto) {
-      await accountsApi.setOpenAIAPIKeyAuto(item.id, true, credentials)
-      toast.success('已开启自动提取，订阅付款满 7 天后会再次核验有效期')
-      await loadData({ silentErrorToast: true })
-    }
-    else {
-      await performOpenAIAPIKeyExtraction(item, credentials)
-    }
-    clearHeadlessLogin()
-  }
-  catch (error) {
-    toast.error(
-      errorMessage(error, '请检查登录信息、二次验证和网络代理后重试'),
-      enableAuto ? '登录或开启自动提取失败' : '无头登录或 Key 提取失败',
-      8000,
-    )
-    await loadData({ silentErrorToast: true })
+    toast.error(errorMessage(error, '请稍后再试'), 'API Key 操作失败', 7000)
+    if (item.openai_api_key?.has_platform_credentials) await loadData({ silentErrorToast: true })
   }
   finally {
     apiKeyBusyId.value = ''
@@ -1276,20 +1169,19 @@ async function startHeadlessLogin() {
 }
 
 async function toggleOpenAIAPIKeyAuto(item: Account) {
-  if (apiKeyAutoBusyId.value || apiKeyBusyId.value) return
+  if (item.is_demo || apiKeyAutoBusyId.value || apiKeyBusyId.value) return
   const enabled = !item.openai_api_key?.auto_extract
-  if (enabled && !item.openai_api_key?.has_platform_credentials) {
-    openHeadlessLogin(item, true)
-    return
-  }
   apiKeyAutoBusyId.value = item.id
   try {
-    await accountsApi.setOpenAIAPIKeyAuto(item.id, enabled)
+    const current = enabled ? await keyActionAccount(item, refreshKeyAccounts) : item
+    if (current.openai_api_key?.auto_extract === enabled) return
+    await accountsApi.setOpenAIAPIKeyAuto(current, enabled)
     toast.success(enabled ? '已开启自动提取，订阅付款满 7 天且仍有效时执行' : '已关闭自动提取')
     await loadData({ silentErrorToast: true })
   }
   catch (error) {
-    toast.error(errorMessage(error, '自动提取设置失败'), '设置失败')
+    const message = errorMessage(error, '自动提取设置失败')
+    toast.error(message.includes('请先无头登录') ? 'Platform 授权不可用，暂时无法开启自动提取。' : message, '设置失败', 7000)
   }
   finally {
     apiKeyAutoBusyId.value = ''

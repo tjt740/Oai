@@ -30,13 +30,6 @@ export interface OpenAIAPIKeySummary {
   last_checked_at?: string
 }
 
-export interface OpenAIHeadlessLoginCredentials {
-  password: string
-  totp_secret: string
-  otp_url: string
-  proxy: string
-}
-
 export interface RechargeTransaction {
   paid_at: string
   product: string
@@ -59,6 +52,7 @@ export interface Account {
   profile_id: string
   claim_status: ClaimStatus
   deferred_key?: boolean
+  login_failed?: boolean
   claim_available_at?: number | null
   claimed_at?: string
   claimed_by?: string
@@ -339,6 +333,7 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
     profile_id: cleanString(item.profile_id),
     claim_status: item.claim_status ?? 'unclaimed',
     deferred_key: Boolean(item.deferred_key),
+    login_failed: Boolean(item.login_failed),
     claim_available_at: item.claim_available_at,
     claimed_at: cleanString(item.claimed_at),
     claimed_by: cleanString(item.claimed_by),
@@ -414,6 +409,11 @@ function mapAccountsResponse(response: BackendAccountsResponse): AccountsRespons
     page: Number.isFinite(Number(response.page)) ? Number(response.page) : undefined,
     page_size: Number.isFinite(Number(response.page_size)) ? Number(response.page_size) : undefined,
   }
+}
+
+function keyActionToken(account: Account) {
+  if (account.login_failed || !account.access_token) throw new Error('没有可用的登录记录，请检查账号状态。')
+  return account.access_token
 }
 
 function resolveToken(accountIdOrToken: string): string {
@@ -785,14 +785,10 @@ export const accountsApi = {
       access_token: resolveToken(accountId),
     }),
 
-  extractOpenAIAPIKey: async (accountId: string, credentials?: OpenAIHeadlessLoginCredentials) => {
-    const response = await apiClient.post<
-      { access_token: string } & Partial<OpenAIHeadlessLoginCredentials>,
-      OpenAIAPIKeyMutationResponse
-    >('/api/accounts/openai-api-key/extract', {
-      access_token: resolveToken(accountId),
-      ...credentials,
-    }, { timeout: 0 })
+  extractOpenAIAPIKey: async (account: Account) => {
+    const response = await apiClient.post<{ access_token: string }, OpenAIAPIKeyMutationResponse>(
+      '/api/accounts/openai-api-key/extract', { access_token: keyActionToken(account) }, { timeout: 0 },
+    )
     return {
       item: response.item,
       account: response.account ? mapBackendAccount(response.account, 0, new Set()) : undefined,
@@ -802,11 +798,10 @@ export const accountsApi = {
     }
   },
 
-  setOpenAIAPIKeyAuto: async (accountId: string, enabled: boolean, credentials?: OpenAIHeadlessLoginCredentials) => {
-    const response = await apiClient.post<
-      { access_token: string; enabled: boolean } & Partial<OpenAIHeadlessLoginCredentials>,
-      OpenAIAPIKeyMutationResponse
-    >('/api/accounts/openai-api-key/auto', { access_token: resolveToken(accountId), enabled, ...credentials }, { timeout: 120000 })
+  setOpenAIAPIKeyAuto: async (account: Account, enabled: boolean) => {
+    const response = await apiClient.post<{ access_token: string; enabled: boolean }, OpenAIAPIKeyMutationResponse>(
+      '/api/accounts/openai-api-key/auto', { access_token: keyActionToken(account), enabled }, { timeout: 120000 },
+    )
     return {
       item: response.item,
       account: response.account ? mapBackendAccount(response.account, 0, new Set()) : undefined,

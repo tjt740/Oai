@@ -67,8 +67,8 @@ const menuItems = computed<ActionMenuItem[]>(() => [
       ? '正在处理...'
       : props.item.openai_api_key?.has_key
         ? '刷新余额和有效期'
-        : props.item.openai_api_key?.has_platform_credentials ? '提取 API Key' : '无头登录并提取 Key',
-    disabled: actionBusy.value,
+        : '领取 Key',
+    disabled: actionBusy.value || props.item.login_failed,
   },
   ...(props.item.deferred_key ? [{
     key: 'toggle-api-key-auto',
@@ -76,8 +76,8 @@ const menuItems = computed<ActionMenuItem[]>(() => [
       ? '正在设置...'
       : props.item.openai_api_key?.auto_extract
         ? '关闭自动提取 Key'
-        : props.item.openai_api_key?.has_platform_credentials ? '开启自动提取 Key' : '无头登录并开启自动提取',
-    disabled: actionBusy.value,
+        : '开启自动提取 Key',
+    disabled: actionBusy.value || props.item.login_failed,
   }] : []),
 ])
 

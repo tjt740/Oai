@@ -67,7 +67,9 @@
           <div v-else><dt>自动查询</dt><dd>倒计时结束后只查额度</dd></div>
           <div v-if="item.deferred_key || item.recharge_info?.subscription_active != null"><dt>订阅状态</dt><dd>{{ subscriptionValidityText(item.recharge_info) }}</dd></div>
         </dl>
-        <p v-if="item.openai_api_key?.last_error" class="ac-note" data-tone="abnormal">{{ item.openai_api_key.last_error }}</p>
+        <p v-if="!item.login_failed && !item.openai_api_key?.has_platform_credentials && item.openai_api_key?.platform_error"
+          class="ac-note" data-tone="abnormal">{{ platformAuthorizationMessage(item.openai_api_key.platform_error) }}</p>
+        <p v-else-if="item.openai_api_key?.last_error" class="ac-note" data-tone="abnormal">{{ item.openai_api_key.last_error }}</p>
       </div>
 
       <dl class="ac-fields">
@@ -96,6 +98,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Account } from '@/api/accounts'
 import { parseProxyReference } from '@/api/proxy'
 import AccountActionButtons from '@/components/ai/AccountActionButtons.vue'
+import { platformAuthorizationMessage } from './keyAuthorization'
 import AccountAvatar from './AccountAvatar.vue'
 import AccountKeyTools from './AccountKeyTools.vue'
 import BalanceRefreshButton from './BalanceRefreshButton.vue'
