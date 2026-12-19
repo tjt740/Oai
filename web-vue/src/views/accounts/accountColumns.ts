@@ -1,7 +1,7 @@
 export const ACCOUNT_COLUMN_DEFINITIONS = [
   { key: 'email', label: '账号', width: 230 },
   { key: 'status', label: '状态', width: 66 },
-  { key: 'type', label: '套餐', width: 68 },
+  { key: 'type', label: '套餐', width: 92 },
   { key: 'claim_status', label: '领取状态', width: 92 },
   { key: 'api_key', label: 'API Key', width: 172 },
   { key: 'api_balance', label: 'API 余额', width: 136 },

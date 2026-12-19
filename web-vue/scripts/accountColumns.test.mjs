@@ -10,7 +10,8 @@ test('claim is shown by default next to the compact columns, network and group a
   assert.deepEqual(columns, DEFAULT_VISIBLE_COLUMNS)
   assert.deepEqual(columns.slice(0, 4), ['email', 'status', 'type', 'claim_status'])
   assert.ok(!columns.includes('login_network') && !columns.includes('group'))
-  assert.ok(ACCOUNT_COLUMN_MAP.email.width > 180 && ACCOUNT_COLUMN_MAP.type.width < 80 && ACCOUNT_COLUMN_MAP.status.width < 76)
+  assert.ok(ACCOUNT_COLUMN_MAP.email.width > 180 && ACCOUNT_COLUMN_MAP.status.width < 76)
+  assert.ok(ACCOUNT_COLUMN_MAP.type.width >= 84, 'leave room for Enterprise and Pro 500 including badge and cell padding')
 })
 
 test('old layouts get the new tag while custom fields, order and explicit opt-outs survive', () => {
