@@ -99,6 +99,42 @@ class AutoExtractRequirementTest(unittest.TestCase):
         self.assertEqual(counts["errors"], 0)
         self.assertEqual(update.call_args.args[1]["auto_extract"], False)
 
+    def test_scheduler_refreshes_balance_without_auto_key_extraction(self) -> None:
+        record = {"platform_refresh_token": "platform-refresh", "auto_extract": False}
+        with patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[self.account]
+        ), patch.object(
+            accounts_api.openai_api_key_service, "_record", return_value=record
+        ), patch.object(
+            accounts_api.openai_api_key_service, "refresh", return_value={"created": False}
+        ) as refresh, patch.object(
+            accounts_api.openai_api_key_service, "extract"
+        ) as extract:
+            counts = accounts_api.openai_api_key_service.run_auto_once()
+
+        self.assertEqual(counts["checked"], 1)
+        self.assertEqual(counts["errors"], 0)
+        refresh.assert_called_once_with(self.account)
+        extract.assert_not_called()
+
+    def test_scheduler_still_extracts_key_when_explicitly_enabled(self) -> None:
+        record = {"platform_refresh_token": "platform-refresh", "auto_extract": True}
+        with patch.object(
+            accounts_api.account_service, "list_accounts", return_value=[self.account]
+        ), patch.object(
+            accounts_api.openai_api_key_service, "_record", return_value=record
+        ), patch.object(
+            accounts_api.openai_api_key_service, "extract", return_value={"created": True}
+        ) as extract, patch.object(
+            accounts_api.openai_api_key_service, "refresh"
+        ) as refresh:
+            counts = accounts_api.openai_api_key_service.run_auto_once()
+
+        self.assertEqual(counts["checked"], 1)
+        self.assertEqual(counts["created"], 1)
+        extract.assert_called_once_with(self.account)
+        refresh.assert_not_called()
+
 
 class HeadlessReauthorizeTest(unittest.TestCase):
     def test_updates_existing_account_without_persisting_login_password(self) -> None:

@@ -33,6 +33,7 @@ class BatchImportTests(unittest.TestCase):
             self.stack.enter_context(patch.object(module, 'require_admin', return_value={'id':'admin-test','name':'Tester'}))
         self.metadata = self.stack.enter_context(patch.object(self.service, 'fetch_remote_info', return_value=None))
         self.credentials = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'import_credentials'))
+        self.auto_extract = self.stack.enter_context(patch.object(batch_import.openai_api_key_service, 'set_auto'))
         self.billing = self.stack.enter_context(patch.object(batch_import.recharge_automation, 'query_and_save', return_value={}))
         self.api_keys = self.stack.enter_context(patch.object(batch_import.api_key_automation, 'extract_and_save', return_value={}))
         app = FastAPI()
@@ -148,6 +149,16 @@ class BatchImportTests(unittest.TestCase):
         saved = self.service.get_account('billing-token')
         self.assertIsNotNone(saved)
         self.assertNotIn('recharge_info', saved)
+
+    def test_platform_login_enables_automatic_key_extraction(self):
+        result = {
+            'email': 'auto-key@example.test', 'ok': True, 'access_token': 'auto-key-token',
+            'platform_access_token': 'platform-access', 'platform_refresh_token': 'platform-refresh',
+        }
+        batch_import.persist_login_result(result, 'Tester')
+        self.credentials.assert_called_once_with(result)
+        self.auto_extract.assert_called_once_with(result, True)
+        self.api_keys.assert_called_once_with('auto-key-token')
 
     def test_api_key_failure_does_not_undo_successful_import(self):
         self.api_keys.side_effect = RuntimeError('platform unavailable')

@@ -12,6 +12,8 @@ def persist_login_result(result: dict, creator: str = "系统") -> None:
     is_latest_login = result.get("ok") and saved.get("last_login_at") == result["attempted_at"]
     if is_latest_login:
         openai_api_key_service.import_credentials(result)
+        if result.get("platform_access_token") or result.get("platform_refresh_token"):
+            openai_api_key_service.set_auto(result, True)
     result.update(imported=True, saved_account_id=saved["profile_id"])
     result.pop("import_error", None)
     if result.get("ok"):

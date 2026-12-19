@@ -580,18 +580,21 @@ class OpenAIAPIKeyService:
                     close()
 
     def run_auto_once(self) -> dict[str, int]:
+        """Refresh real balances for authorized accounts; key creation remains opt-in."""
         counts = {"checked": 0, "created": 0, "errors": 0, "skipped": 0}
         now = time.time()
         for account in account_service.list_accounts():
             record = self._record(account)
-            if not record.get("auto_extract"):
-                continue
-            if not any(_clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")):
-                self._update(account_identity(account), {
-                    "auto_extract": False,
-                    "status": "missing_credentials",
-                    "last_error": "请先无头登录获取 Platform 授权，再开启自动提取",
-                })
+            has_credentials = any(
+                _clean(record.get(key)) for key in ("platform_access_token", "platform_refresh_token")
+            )
+            if not has_credentials:
+                if record.get("auto_extract"):
+                    self._update(account_identity(account), {
+                        "auto_extract": False,
+                        "status": "missing_credentials",
+                        "last_error": "请先无头登录获取 Platform 授权，再开启自动提取",
+                    })
                 counts["skipped"] += 1
                 continue
             last_checked = _parse_timestamp(record.get("last_checked_at")) or 0
@@ -600,11 +603,11 @@ class OpenAIAPIKeyService:
                 continue
             counts["checked"] += 1
             try:
-                result = self.extract(account)
+                result = self.extract(account) if record.get("auto_extract") else self.refresh(account)
                 counts["created"] += int(bool(result.get("created")))
             except Exception as exc:
                 counts["errors"] += 1
-                logger.error({"event": "openai_api_key_auto_extract_failed", "account": account_identity(account), "error": str(exc)[:300]})
+                logger.error({"event": "openai_balance_auto_refresh_failed", "account": account_identity(account), "error": str(exc)[:300]})
         return counts
 
     def start_scheduler(self, stop_event: threading.Event) -> threading.Thread:

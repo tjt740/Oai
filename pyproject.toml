@@ -1,6 +1,6 @@
 [project]
 name = "chatgpt2api"
-version = "2.3"
+version = "2.4"
 description = "GPT account and API balance management"
 readme = "README.md"
 requires-python = ">=3.13"
