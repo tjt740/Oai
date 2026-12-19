@@ -16,13 +16,18 @@ def activate(service, account, *, browser_factory=CreditBrowser):
     identity = account_identity(account)
     if account.get("login_failed") or account.get("status") == "禁用":
         raise OpenAIAPIKeyError("账号不可用，无法领取订阅额度")
-    info = openai_billing_service.query(account)
-    due = subscription_deadline(info)
-    if not due or due > time() or not subscription_current(info, time()):
-        raise OpenAIAPIKeyError("订阅须核验有效且已付款满 7 天，才能领取额度")
     source = str(account.get("account_id") or "")
     if not source:
         raise OpenAIAPIKeyError("缺少订阅账号标识")
+    saved = service._record(account)
+    known = saved.get("credit_benefit") or {}
+    inspect_only = (known.get("status") == "active" and known.get("source_account_id") == source
+                    and known.get("organization_id") == saved.get("organization_id"))
+    if not inspect_only:
+        info = openai_billing_service.query(account)
+        due = subscription_deadline(info)
+        if not due or due > time() or not subscription_current(info, time()):
+            raise OpenAIAPIKeyError("订阅须核验有效且已付款满 7 天，才能领取额度")
 
     with service._account_lock(identity):
         remaining = service.rate_limit_remaining()
@@ -58,7 +63,23 @@ def activate(service, account, *, browser_factory=CreditBrowser):
                     raise OpenAIAPIKeyError("API 组织已关联其他订阅，未修改现有绑定")
                 if link.get("state") == "active":
                     save(status="active", organization_id=org, source_account_id=source, link_id=link["id"])
+                    if not prior.get("operation_id") and not prior.get("received"):
+                        payload = call("product-account-links/accounts/" + source +
+                                       "/benefits/chatgpt_api_credits_promo?destination_type=api_org")
+                        benefit = payload.get("benefit") or {}
+                        try:
+                            period = Decimal(str(benefit.get("period_credit_amount_usd")))
+                            valid = period.is_finite() and period > 0
+                        except InvalidOperation:
+                            valid = False
+                        if (payload.get("ineligibility_reason") != "already_linked" or not valid
+                                or benefit.get("currency") != "USD" or not _parse_timestamp(benefit.get("expires_at"))):
+                            raise OpenAIAPIKeyError("已有关联，但历史赠送额度信息尚未核实")
+                        save(receipt_source="existing_link", period_credit_amount_usd=str(period),
+                             expires_at=benefit["expires_at"])
                     return prior
+            if inspect_only:
+                raise OpenAIAPIKeyError("原订阅关联状态已变化，未提交新的领取申请")
             if prior.get("organization_id") and prior["organization_id"] != org:
                 raise OpenAIAPIKeyError("领取目标组织已变化，请核对之前的领取记录")
             if prior.get("source_account_id") and prior["source_account_id"] != source:

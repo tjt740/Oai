@@ -39,6 +39,9 @@ class CreditClaimTests(TestCase):
             return self.response({"total_available": 0, "grants": {"data": []}})
         if "/organizations/" in url:
             return self.response({"can_link": True, "link": self.org_link})
+        if "/benefits/" in url and self.org_link:
+            return self.response({"eligible": False, "ineligibility_reason": "already_linked", "offer": None,
+                "benefit": {"currency": "USD", "period_credit_amount_usd": "100", "expires_at": "2099-01-01T00:00:00Z"}})
         if "/benefits/" in url:
             return self.response({"eligible": True, "offer": {"currency": "USD", "claimable_credit_amount_usd": "40.50",
                 "period_credit_amount_usd": "100", "expires_at": "2099-01-01T00:00:00Z"}})
@@ -105,7 +108,7 @@ class CreditClaimTests(TestCase):
 
     def test_delayed_receipt_rechecks_balance_without_repeating_claim(self):
         self.service._update(self.identity, {"organization_id": "org-fixture", "credit_benefit": {
-            "status": "active", "organization_id": "org-fixture", "source_account_id": "chat-fixture"}})
+            "status": "active", "organization_id": "org-fixture", "source_account_id": "chat-fixture", "operation_id": "existing-op"}})
         pending = {"item": {"credit_benefit": {"status": "active", "received": False}}, "created": True, "api_key": "sk-new-fixture"}
         received = {"item": {"credit_benefit": {"status": "active", "received": True}}, "created": False, "api_key": ""}
         with patch.object(self.service, "_sync", side_effect=[pending, received]) as sync, \
@@ -127,3 +130,24 @@ class CreditClaimTests(TestCase):
         for change in ({"id": "old"}, {"grant_amount": 100}, {"expires_at": "2098-01-01"}, {"is_scheduled": True}):
             self.assertFalse(check({**grant, **change}))
         self.assertIsNone(self.service.summary({})["credit_benefit"])
+
+    def test_existing_benefit_matches_historical_and_fully_used_grants(self):
+        from services.openai_api_key_service import _benefit_received
+        self.org_link = self.link
+        benefit = self.run_claim()
+        self.assertEqual(benefit["receipt_source"], "existing_link")
+        self.assertFalse(self.posts)
+        self.browser.assert_not_called()
+        self.assertNotIn("operation_id", benefit)
+        grant = {"id": "old", "grant_amount": 80, "used_amount": 80, "expires_at": "2099-01-01T00:00:00Z"}
+        self.assertTrue(_benefit_received(benefit, {"grants": {"data": [grant]}}))
+        for change in ({"grant_amount": 101}, {"expires_at": "2098-01-01"}, {"is_scheduled": True}):
+            self.assertFalse(_benefit_received(benefit, {"grants": {"data": [{**grant, **change}]}}))
+
+    def test_history_recovery_never_submits_when_link_disappears(self):
+        self.service._update(self.identity, {"organization_id": "org-fixture", "credit_benefit": {
+            "status": "active", "organization_id": "org-fixture", "source_account_id": "chat-fixture"}})
+        with self.assertRaises(OpenAIAPIKeyError):self.run_claim()
+        self.billing.assert_not_called()
+        self.assertFalse(self.posts)
+        self.browser.assert_not_called()

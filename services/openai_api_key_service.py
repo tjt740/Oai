@@ -139,6 +139,20 @@ def _credit_grants(payload: object) -> list[dict[str, Any]]:
 def _benefit_received(benefit: dict, payload: object) -> bool:
     if benefit.get("received"):
         return True
+    if benefit.get("receipt_source") == "existing_link":
+        try:
+            limit = float(benefit["period_credit_amount_usd"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        expiry = _parse_timestamp(benefit.get("expires_at"))
+        if not expiry or not math.isfinite(limit) or limit <= 0:
+            return False
+        return any(
+            grant.get("id") and type(grant.get("grant_amount")) in (int, float)
+            and 0 < grant["grant_amount"] <= limit and not grant.get("is_scheduled")
+            and abs((_parse_timestamp(grant.get("expires_at")) or 0) - expiry) < 1
+            for grant in _credit_grants(payload)
+        )
     try:
         amount = float(benefit["amount_usd"])
     except (KeyError, TypeError, ValueError):
@@ -550,7 +564,9 @@ class OpenAIAPIKeyService:
         record = self._record(account)
         benefit = record.get("credit_benefit") or {}
         if (benefit.get("status") != "active" or benefit.get("organization_id") != record.get("organization_id")
-                or benefit.get("source_account_id") != account.get("account_id")):
+                or benefit.get("source_account_id") != account.get("account_id")
+                or (not benefit.get("received") and not benefit.get("operation_id")
+                    and benefit.get("receipt_source") != "existing_link")):
             try:
                 benefit = activate(self, account)
             except Exception as exc:
