@@ -10,8 +10,13 @@
       </div>
       <progress :value="task.processed" :max="task.total" aria-label="余额刷新进度" />
       <details v-if="task.errors.length">
-        <summary>查看{{ task.failed > 20 ? '最近 20 条' : '' }}失败记录</summary>
-        <ul><li v-for="(item, index) in task.errors" :key="index"><b>{{ item.email }}</b> · {{ hideLinks(item.error) }}</li></ul>
+        <summary v-if="task.errors.length === task.failed">查看全部 {{ task.failed }} 条失败详情</summary>
+        <summary v-else>查看失败详情（仅保留 {{ task.errors.length }} / {{ task.failed }} 条）</summary>
+        <ol tabindex="0" aria-label="余额刷新失败详情">
+          <li v-for="(item, index) in task.errors" :key="index">
+            <b>{{ item.email }}</b> · {{ hideLinks(item.error) }}
+          </li>
+        </ol>
       </details>
     </template>
     <p v-if="syncError" role="status" class="balance-progress__error">{{ syncError }}</p>
@@ -40,6 +45,7 @@ watch(() => task.value ? task.value.id + ':' + task.value.processed + ':' + task
 .balance-progress progress::-webkit-progress-value{background:#15836c;border-radius:6px}
 .balance-progress progress::-moz-progress-bar{background:#15836c;border-radius:6px}
 .balance-progress details{margin-top:10px;color:hsl(var(--muted-foreground))}.balance-progress summary{cursor:pointer}
-.balance-progress ul{margin-top:8px;max-height:180px;overflow:auto;overflow-wrap:anywhere}.balance-progress li{padding:4px 0}
+.balance-progress ol{margin-top:8px;padding-left:3em;list-style:decimal;max-height:min(40vh,360px);overflow:auto;overflow-wrap:anywhere}
+.balance-progress li{padding:4px 0}.balance-progress b{color:hsl(var(--foreground))}
 @media(max-width:640px){.balance-progress{margin-inline:12px}.balance-progress__hint{width:100%;margin-left:0}}
 </style>

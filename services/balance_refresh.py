@@ -66,9 +66,8 @@ class BalanceRefresh:
             with self.lock:
                 task['processed'] += 1
                 task['failed' if failure else 'success'] += 1
-                if failure and failure != 'OpenAI 请求限流，本批后续账号已停止查询':
+                if failure:
                     task['errors'].append({'email': original.get('email') or original.get('user_id') or '未知账号', 'error': failure})
-                    task['errors'] = task['errors'][-20:]
         try:
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
                 list(pool.map(one, accounts))

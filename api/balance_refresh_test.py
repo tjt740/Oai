@@ -37,6 +37,22 @@ class BalanceTests(unittest.TestCase):
         self.assertNotIn('private-test-token',str(done))
         self.assertIsNone(service.latest('other'))
 
+    def test_all_96_failures_include_account_and_reason(self):
+        service = BalanceRefresh()
+        rows = [{'email': f'account-{i}@example.invalid', 'n': i} for i in range(107)]
+
+        def refresh(row):
+            if row['n'] >= 11:
+                raise OpenAIAPIKeyError(f"余额读取失败 {row['n']}")
+
+        service.start('test', rows, refresh, lambda row: {'has_platform_credentials': True}, lambda row: row)
+        done = self.wait_done(service)
+        self.assertEqual((done['processed'], done['success'], done['failed']), (107, 11, 96))
+        self.assertEqual(len(done['errors']), done['failed'])
+        self.assertCountEqual(done['errors'], [
+            {'email': row['email'], 'error': f"余额读取失败 {row['n']}"} for row in rows[11:]
+        ])
+
     def test_concurrency_dedup_and_missing_credentials(self):
         service = BalanceRefresh(workers=3)
         gate = threading.Event()
@@ -71,8 +87,11 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(refresh.call_count, 1)
         self.assertEqual(done['processed'], 5)
         self.assertEqual(done['failed'], 5)
-        self.assertEqual(len(done['errors']), 1)
+        self.assertEqual(len(done['errors']), done['failed'])
+        self.assertEqual([item['email'] for item in done['errors']], [row['email'] for row in rows])
         self.assertIn('请求过于频繁', done['errors'][0]['error'])
+        for item in done['errors'][1:]:
+            self.assertIn('停止查询', item['error'])
 
     def test_retry_after_blocks_new_requests(self):
         with tempfile.TemporaryDirectory() as tmp:

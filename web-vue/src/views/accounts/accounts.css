@@ -222,6 +222,8 @@ html[data-theme="dark"] .ac-surface {
   .ac-workspace--list .ac-results { display: flex; flex: 1; flex-direction: column; min-height: 0; }
   .ac-workspace--list .ac-table-wrap { flex: 1; min-height: 0; max-height: none; }
   .ac-workspace--list .ac-pagination { flex: none; }
+  .ac-workspace--list:has(.balance-progress details[open]) { height: auto; }
+  .ac-workspace--list:has(.balance-progress details[open]) .ac-results { flex-basis: clamp(260px, 45dvh, 680px); }
 }
 
 /* Shared account identifiers and tags */
