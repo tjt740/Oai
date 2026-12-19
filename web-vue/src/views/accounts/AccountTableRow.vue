@@ -47,6 +47,14 @@
         </button>
         <button class="ac-icon ac-edit" :disabled="item.is_demo" aria-label="编辑账号" title="编辑账号"
           @click.stop="emit('edit', item)"><AccountIcon name="edit" /></button>
+        <span v-if="item.openai_api_key?.has_key" class="ac-key-present">已有 Key</span>
+        <button v-else type="button" class="ac-get-key" :aria-busy="extracting"
+          :disabled="item.is_demo || keyBusy || rechargeBusy"
+          :title="item.openai_api_key?.has_platform_credentials ? '手动领取 API Key 并查询额度' : '登录获取 Platform 授权后领取 API Key'"
+          @click.stop="emit('extract', item)">
+          <AccountIcon v-if="extracting" name="refresh" class="animate-spin" :size="13" />
+          {{ extracting ? '领取中' : '领取 Key' }}
+        </button>
         <button class="ac-details" title="查看详情" aria-label="查看详情"
           @click="emit('inspect', item)">详情</button>
       </div>
@@ -77,12 +85,15 @@ const props = defineProps<{
   group: string
   columns: AccountColumnDefinition[]
   selected: boolean
+  extracting: boolean
+  keyBusy: boolean
   rechargeBusy?: boolean
 }>()
 const emit = defineEmits<{
   toggle: [id: string]
   inspect: [item: Account]
   edit: [item: Account]
+  extract: [item: Account]
   recharge: [item: Account]
   filter: [id: string]
   copy: [value: string, label: string]

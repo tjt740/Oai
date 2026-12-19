@@ -84,7 +84,8 @@
               {{ missingLabels[apiMissing] }} <AccountIcon name="close" :size="14" />
             </button>
           </span>
-          <span class="text-sm">{{ apiMissing === 'key' ? '可在账号详情的「更多操作」中查看 Key 提取选项。' : '可在账号详情中刷新余额，重新获取额度和本月用量。' }}</span>
+          <span v-if="apiMissing === 'key'" class="text-sm">{{ viewMode === 'list' ? '点击操作列的「领取 Key」即可手动领取。' : '可在账号详情的「更多操作」中查看 Key 提取选项。' }}</span>
+          <span v-else class="text-sm">可在账号详情中刷新余额，重新获取额度和本月用量。</span>
         </template>
         <span v-if="filters.emails" class="ac-filter-chip">
           <button type="button" @click="queryTools?.openEmails()">

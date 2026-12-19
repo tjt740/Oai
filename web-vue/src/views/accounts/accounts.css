@@ -321,11 +321,18 @@ html[data-theme="dark"] .ac-plan[data-plan="pro500"] { --tone: #f28fb1; }
 .ac-table .ac-check-cell { width: 46px; padding-left: 17px; }
 .ac-table td { border-top: 1px solid var(--line); height: 76px; padding-block: 10px; }
 .ac-table .ac-row-tools { justify-content: flex-end; gap: 3px; }
+.ac-get-key, .ac-key-present {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  flex: none; width: 62px; height: 28px; font-size: 12px; white-space: nowrap;
+}
+.ac-get-key { color: var(--accent); background: var(--selected); border-radius: 6px; font-weight: 500; }
+.ac-get-key:hover:enabled { color: hsl(var(--card)); background: var(--accent); }
+.ac-key-present { color: var(--hint); }
 .ac-action-head .ac-row-tools { justify-content: space-between; padding-left: 11px; }
 .ac-table tbody tr { background: hsl(var(--card)); transition: background .15s; }
 .ac-table tbody tr:hover { background: var(--wash); }
-@container (min-width: 346px) {
-  .ac-table-wrap { scroll-padding-right: 118px; }
+@container (min-width: 260px) {
+  .ac-table-wrap { scroll-padding-right: var(--actions-width); }
   .ac-table .ac-action-cell, .ac-table .ac-action-head {
     position: sticky;
     right: 0;
@@ -334,13 +341,11 @@ html[data-theme="dark"] .ac-plan[data-plan="pro500"] { --tone: #f28fb1; }
   .ac-table .ac-action-cell { background: inherit; }
   .ac-table .ac-action-head { z-index: 2; }
 }
-@container (max-width: 421px) {
-  .ac-table-wrap { scroll-padding-right: 64px; }
-  .ac-table .ac-action-cell, .ac-table .ac-action-head { padding-inline: 4px; }
-  .ac-table .ac-row-tools { flex-wrap: wrap; justify-content: center; gap: 0; padding: 0; }
-  .ac-table .ac-row-tools .ac-icon { width: 28px; height: 28px; }
-  .ac-table .ac-row-tools .ac-details { width: 100%; padding: 4px; }
-}
+.ac-compact-actions .ac-table :is(.ac-action-cell, .ac-action-head) { padding-inline: 4px; }
+.ac-compact-actions .ac-row-tools { flex-wrap: wrap; justify-content: space-evenly; gap: 0; padding: 0; }
+.ac-compact-actions .ac-row-tools .ac-icon { width: 44px; height: 28px; }
+.ac-compact-actions .ac-row-tools :is(.ac-get-key, .ac-key-present) { width: 56px; }
+.ac-compact-actions .ac-row-tools .ac-details { padding: 5px 4px; }
 .ac-table td[data-column-key="created_at"] { color: var(--hint); }
 /* Keep a minute change from invalidating layout across the whole table. */
 .ac-countdown {

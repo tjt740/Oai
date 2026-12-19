@@ -1,7 +1,8 @@
 <template>
   <div ref="root" class="ac-results" :class="{ 'ac-split': inline }">
-    <div v-if="mode === 'list'" ref="tableWrap" class="ac-table-wrap" tabindex="0" role="region" aria-label="账号列表，可横向和纵向滚动">
-      <table class="ac-table" :style="{ minWidth: tableMinWidth + 'px', '--actions-width': actionWidth + 'px' }">
+    <div v-if="mode === 'list'" ref="tableWrap" class="ac-table-wrap" :class="{ 'ac-compact-actions': compactActions }"
+      :style="{ '--actions-width': actionWidth + 'px' }" tabindex="0" role="region" aria-label="账号列表，可横向和纵向滚动">
+      <table class="ac-table" :style="{ minWidth: tableMinWidth + 'px' }">
         <thead>
           <tr>
             <th class="ac-check-cell">
@@ -31,6 +32,8 @@
           <AccountTableRow v-for="item in items" :key="item.id" :item="item"
             :group="groupLabel(item.group_id)" :columns="columns"
             :selected="isSelected(item.id)" :recharge-busy="rechargeBusyId === item.id"
+            :extracting="apiKeyBusyId === item.id" :key-busy="Boolean(apiKeyBusyId || apiKeyAutoBusyId)"
+            @extract="emit('extract', $event)"
             @toggle="emit('toggle', $event)" @inspect="inspect" @edit="edit" @filter="emit('filter', $event)"
             @recharge="emit('recharge', $event)" @copy="copy" @copy-token="emit('copy-token', $event)" />
         </tbody>
@@ -243,12 +246,15 @@ const headers = computed(() => columns.value.map(column => {
     next: sortable ? nextColumnSort(props.sort, key) : null,
   }
 }))
-const actionWidth = computed(() => width.value < 422 ? 64 : 118)
+const compactActions = computed(() => width.value < 480)
+const actionWidth = computed(() => compactActions.value ? 98 : 184)
 const flexibleColumns = computed(() => columns.value.filter(c => !['type', 'status', 'claim_status'].includes(c.key)))
 function baseWidth(column: AccountColumnDefinition) {
   if (column.key !== 'email' || width.value >= 510) return column.width
-  // Leave space for the status badge next to the pinned actions on phones.
-  return Math.min(column.width, Math.max(165, width.value - actionWidth.value - 46 - ACCOUNT_COLUMN_MAP.status.width - 2))
+  // Keep the email clear of pinned actions, with room for status when it fits.
+  const available = width.value - actionWidth.value - 46 - 2
+  const withStatus = available - ACCOUNT_COLUMN_MAP.status.width
+  return Math.min(column.width, withStatus >= 136 ? withStatus : Math.max(120, available))
 }
 const tableMinWidth = computed(() => 46 + actionWidth.value + columns.value.reduce((sum, column) => sum + baseWidth(column), 0))
 
