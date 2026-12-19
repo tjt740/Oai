@@ -49,8 +49,9 @@
 
       <div class="ac-key-block">
         <div class="flex items-center justify-between gap-2">
-          <strong class="flex items-center gap-1">API 余额 <BalanceRefreshButton :item="item" /></strong>
-          <span class="ac-amount" :class="{ 'ac-balance': item.openai_api_key?.balance != null }">{{ openAIAPIKeyBalanceText(item) }}</span>
+          <strong class="flex items-center gap-1">API 余额 <BalanceRefreshButton v-if="hasBalance(item)" :item="item" /></strong>
+          <span v-if="hasBalance(item)" class="ac-amount ac-balance">{{ openAIAPIKeyBalanceText(item) }}</span>
+          <BalanceRefreshButton v-else :item="item" inline />
         </div>
         <dl class="ac-fields">
           <div>
@@ -97,6 +98,7 @@ import AccountActionButtons from '@/components/ai/AccountActionButtons.vue'
 import AccountAvatar from './AccountAvatar.vue'
 import AccountKeyTools from './AccountKeyTools.vue'
 import BalanceRefreshButton from './BalanceRefreshButton.vue'
+import { hasBalance } from './balanceAction'
 import AccountCopyCell from './AccountCopyCell.vue'
 import IpCountry from './IpCountry.vue'
 import AccountIcon from './AccountIcon.vue'

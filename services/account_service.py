@@ -644,7 +644,9 @@ class AccountService:
             current = dict(existing)
             current.update(email=email, last_login_at=attempted_at, last_login_error="" if ok else error)
             if ok:
-                for field in ("account_id", "proxy", "login_ip", "login_socks5", "login_ip_source", "login_network_at", "session_token", "cookie_header"):
+                if "login_socks5" in result:
+                    current["login_socks5"] = result["login_socks5"]
+                for field in ("account_id", "proxy", "login_ip", "login_ip_source", "login_network_at", "session_token", "cookie_header"):
                     if result.get(field):
                         current[field] = result[field]
                 current.update(access_token=key, type=result.get("plan") or current.get("type") or "free",

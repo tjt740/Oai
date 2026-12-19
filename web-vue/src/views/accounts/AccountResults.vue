@@ -55,8 +55,10 @@
                 @click.stop="copy(item.email, '邮箱')">{{ item.email }}</button>
               <span v-else class="ac-name">{{ accountPrimaryText(item) }}</span>
               <span class="ac-subtitle">{{ accountTypeText(item) }} · {{ groupLabel(item.group_id) }}</span>
-              <span class="ac-split-credit">{{ openAIAPIKeyPreviewText(item) }} ·
-                <span :class="{ 'ac-balance': item.openai_api_key?.balance != null }">{{ openAIAPIKeyBalanceText(item) }}</span>
+              <span class="ac-split-credit">
+                <span v-if="hasBalance(item) || item.openai_api_key?.has_key || item.openai_api_key?.has_platform_credentials">{{ openAIAPIKeyPreviewText(item) }} ·</span>
+                <span v-if="hasBalance(item)" class="ac-balance">{{ openAIAPIKeyBalanceText(item) }}</span>
+                <BalanceRefreshButton v-else :item="item" inline />
               </span>
             </span>
             <div class="ac-split-tags">
@@ -123,6 +125,8 @@ import AccountIcon from './AccountIcon.vue'
 import AccountTableRow from './AccountTableRow.vue'
 import { provideClaimClock } from './useClaimClock'
 import AccountClaimTag from './AccountClaimTag.vue'
+import BalanceRefreshButton from './BalanceRefreshButton.vue'
+import { hasBalance } from './balanceAction'
 import AccountTag from './AccountTag.vue'
 import {
   ACCOUNT_COLUMN_MAP, accountVisibleColumns, normalizeAccountColumnOrder,
@@ -205,7 +209,7 @@ function copy(value: string, label: string) {
 
 function focusRow(index: number) {
   if (!props.items[index]) return
-  list.value?.querySelectorAll('button')[index]?.focus()
+  list.value?.querySelectorAll<HTMLButtonElement>('button.ac-details')[index]?.focus()
   if (inline.value) activeId.value = props.items[index].id
 }
 
@@ -213,7 +217,7 @@ function step(offset: number) {
   const index = activeIndex.value + offset
   if (!props.items[index]) return
   activeId.value = props.items[index].id
-  list.value?.querySelectorAll('button')[index]?.scrollIntoView({ block: 'nearest' })
+  list.value?.querySelectorAll<HTMLButtonElement>('button.ac-details')[index]?.scrollIntoView({ block: 'nearest' })
 }
 
 watch(() => props.items, (items, previous) => {

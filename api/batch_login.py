@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 from threading import Lock
@@ -150,9 +151,12 @@ def _run_batch_login(body: BatchLoginRequest) -> dict[str, Any]:
         if not isinstance(item, dict) or not item.get("ok"):
             continue
         source = by_email.get(str(item.get("email") or "").strip().casefold())
-        proxy = (source.proxy.strip() if source else "") or body.proxy.strip()
+        proxy = (source.proxy.strip() if source else "") or body.proxy.strip() or os.getenv("OAI_LOGIN_PROXY", "").strip()
         try:
             item["login_socks5"] = login_socks5(proxy) if proxy.lower().startswith(("socks5://", "socks5h://")) else ""
+        except ValueError:
+            item["login_socks5"] = ""
+        try:
             item["login_ip"] = login_ip(item.get("login_ip"))
         except ValueError:
             item["login_ip"] = ""

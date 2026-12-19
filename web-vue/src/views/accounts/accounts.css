@@ -386,7 +386,7 @@ html[data-theme="dark"] .ac-plan[data-plan="pro500"] { --tone: #f28fb1; }
   color: var(--hint); font-size: 11.5px; overflow-wrap: anywhere;
 }
 .ac-card .ac-network-compact { margin-top: 8px; }
-.ac-split-credit { display: block; margin-top: 2px; text-align: left; }
+.ac-split-credit { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; text-align: left; }
 .ac-select-page { padding: 12px 16px; font-size: 12px; cursor: pointer; }
 .ac-select-page span { color: var(--hint); margin-left: auto; }
 
@@ -491,7 +491,7 @@ html[data-theme="dark"] .ac-plan[data-plan="pro500"] { --tone: #f28fb1; }
 }
 .ac-card-meta span:first-child { color: var(--tone); }
 .ac-lane[data-tone="normal"] .ac-card-meta span:first-child { color: var(--hint); }
-.ac-card .ac-api-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 10px; }
+.ac-card .ac-api-grid { grid-template-columns: minmax(min(116px, 100%), 1fr) minmax(0, 1fr); margin-top: 10px; }
 .ac-card .ac-api-field[data-field="api_key"] { grid-column: 1 / -1; }
 .ac-card .ac-api-field button { font-size: 12px; }
 
