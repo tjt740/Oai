@@ -160,6 +160,13 @@ func loginProtocol(ctx context.Context, in LoginInput) (*protoResult, error) {
 		case strings.Contains(current, "/device-limit"):
 			return nil, ErrDeviceLimit
 
+		case strings.Contains(current, "/log-in-or-create-account"):
+			in.logf("📧 提交登录邮箱")
+			current, err = c.submitLoginEmail(ctx, current, in.Email)
+			if err != nil {
+				return nil, err
+			}
+
 		case strings.Contains(current, "/log-in/password"):
 			in.logf("🔒 提交账号密码")
 			current, err = c.submitLoginPassword(ctx, current, in.Password)
@@ -290,6 +297,32 @@ func (c *protocolClient) prepareLoginOTP(ctx context.Context, referer string) er
 		return fmt.Errorf("请求邮箱验证码失败: %w", mapAuthError(code, msg))
 	}
 	return nil
+}
+
+func (c *protocolClient) submitLoginEmail(ctx context.Context, referer, email string) (string, error) {
+	r, err := c.postJSON(ctx, "https://auth.openai.com/api/accounts/authorize/continue", referer, map[string]any{
+		"username":    map[string]string{"value": email, "kind": "email"},
+		"screen_hint": "login_or_signup",
+	})
+	if err != nil {
+		return "", fmt.Errorf("提交登录邮箱失败: %w", err)
+	}
+	if r.Status != 200 {
+		code, msg, _ := parseAuthError(r.Body)
+		return "", mapAuthError(code, msg)
+	}
+	next := authContinueURL(r.Body)
+	if next == "" {
+		var payload struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(r.Body, &payload)
+		next = payload.URL
+	}
+	if strings.TrimSpace(next) == "" {
+		return "", fmt.Errorf("提交登录邮箱后缺少继续地址: %s", truncateForLog(string(r.Body), 200))
+	}
+	return normalizeAuthURL(referer, next), nil
 }
 
 func (c *protocolClient) submitLoginPassword(ctx context.Context, referer, password string) (string, error) {
